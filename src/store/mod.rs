@@ -752,4 +752,38 @@ mod tests {
             _ => panic!("cloned node should be group"),
         }
     }
+    #[test]
+    fn model_nodes_can_own_geometry_and_color_metadata_is_retained() {
+        let mut store = Store::new();
+        let project = store.intern_string("P");
+        let name = store.intern_string("M");
+        let model = store.new_node(NodeKind::Model(ModelNode {
+            project,
+            name,
+            first_color: None,
+        }));
+        let geometry = store.new_geometry(
+            model,
+            GeometryKind::Sphere(crate::store::geometry::Sphere { radius: 2.0 }),
+        );
+        assert_eq!(store.get_node(model).unwrap().first_geometry, Some(geometry));
+
+        store.set_node_version(model, 4);
+        store.set_geometry_version(geometry, 2);
+        store.set_geometry_material(geometry, 17);
+        store.push_color_record(ColorRecord {
+            color_kind: 3,
+            color_index: 17,
+            rgb: 0x123456,
+        });
+        store.apply_rvm_colors();
+
+        assert_eq!(store.node_version(model), Some(4));
+        assert_eq!(store.geometry_version(geometry), Some(2));
+        assert_eq!(store.geometry_material(geometry), Some(17));
+        assert_eq!(store.color_records()[0].color_kind, 3);
+        assert_eq!(store.get_geometry(geometry).unwrap().color_rgb, 0x123456);
+    }
+
+
 }
