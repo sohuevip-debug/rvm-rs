@@ -13,6 +13,16 @@ pub use strings::{StringId, StringInterner};
 use crate::math::BBox3;
 use std::collections::HashMap;
 
+/// An unrecognized RVM chunk retained byte-for-byte for downstream inspection or round-tripping.
+#[derive(Debug, Clone)]
+pub struct UnknownChunk {
+    pub kind: String,
+    pub offset: usize,
+    pub reserved: u32,
+    pub parent: Option<NodeId>,
+    pub raw_bytes: Vec<u8>,
+}
+
 pub struct Store {
     nodes: Vec<Node>,
     geometries: Vec<Geometry>,
@@ -27,6 +37,7 @@ pub struct Store {
     geometry_opacities: HashMap<GeometryId, u32>,
     color_records: Vec<ColorRecord>,
     att_header_attributes: Vec<(StringId, StringId)>,
+    unknown_chunks: Vec<UnknownChunk>,
 }
 
 impl Store {
@@ -45,6 +56,7 @@ impl Store {
             geometry_opacities: HashMap::new(),
             color_records: Vec::new(),
             att_header_attributes: Vec::new(),
+            unknown_chunks: Vec::new(),
         }
     }
 
@@ -356,6 +368,16 @@ impl Store {
 
     pub fn color_records(&self) -> &[ColorRecord] {
         &self.color_records
+    }
+
+    /// Retain a chunk whose tag is not understood by this parser.
+    pub fn push_unknown_chunk(&mut self, chunk: UnknownChunk) {
+        self.unknown_chunks.push(chunk);
+    }
+
+    /// Unknown chunks in source-file order, including their complete raw headers and payloads.
+    pub fn unknown_chunks(&self) -> &[UnknownChunk] {
+        &self.unknown_chunks
     }
 
     /// Preserve key/value metadata from the ATT `Header Information` block.
