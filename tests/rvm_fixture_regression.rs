@@ -165,4 +165,5 @@ fn preserves_v4_translations_model_primitives_obstruction_opacity_and_late_color
     let model_geometry = store.get_node(model).unwrap().first_geometry.expect("model-level PRIM must be linked");
     assert_eq!(model_geometry, rvm_rs::store::geometry::GeometryId(2));
     assert_eq!(store.color_records()[0].color_kind, 7);
+    assert_eq!(store.color_records()[0].alpha, 0xff);
 }
