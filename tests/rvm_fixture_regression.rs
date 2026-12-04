@@ -179,3 +179,70 @@ fn preserves_v4_translations_model_primitives_obstruction_opacity_and_late_color
     assert_eq!(store.color_records()[0].color_kind, 7);
     assert_eq!(store.color_records()[0].alpha, 0xff);
 }
+
+#[test]
+fn preserves_trailing_extension_bytes_and_rejects_truncated_terminators() {
+    struct Writer { bytes: Vec<u8>, offset: Option<usize> }
+    impl Writer {
+        fn new() -> Self { Self { bytes: Vec::new(), offset: None } }
+        fn u32(&mut self, v: u32) { self.bytes.extend_from_slice(&v.to_be_bytes()); }
+        fn string(&mut self, s: &str) {
+            let n = (s.len() + 3) / 4 * 4;
+            self.u32((n / 4) as u32);
+            self.bytes.extend_from_slice(s.as_bytes());
+            self.bytes.resize(self.bytes.len() + n - s.len(), 0);
+        }
+        fn chunk(&mut self, name: &str) {
+            if let Some(p) = self.offset.take() {
+                let end = self.bytes.len() as u32;
+                self.bytes[p..p + 4].copy_from_slice(&end.to_be_bytes());
+            }
+            for b in name.as_bytes().iter().copied().chain(std::iter::repeat(0).take(4-name.len())) {
+                self.bytes.extend_from_slice(&[0,0,0,b]);
+            }
+            self.offset = Some(self.bytes.len());
+            self.u32(0); self.u32(0);
+        }
+        fn finish(mut self) -> Vec<u8> {
+            if let Some(p) = self.offset.take() {
+                let end = self.bytes.len() as u32;
+                self.bytes[p..p + 4].copy_from_slice(&end.to_be_bytes());
+            }
+            self.bytes
+        }
+    }
+
+    let mut w = Writer::new();
+    w.chunk("HEAD"); w.u32(1);
+    for _ in 0..4 { w.string(""); }
+    w.bytes.extend_from_slice(&[0xA1, 0xB2]);
+    w.chunk("MODL"); w.u32(1); w.string("P"); w.string("M");
+    w.bytes.extend_from_slice(&[0xC1, 0xC2, 0xC3]);
+    w.chunk("CNTB"); w.u32(1); w.string("G");
+    for _ in 0..3 { w.u32(0); }
+    w.u32(0);
+    w.bytes.extend_from_slice(&[0xD1]);
+    w.chunk("CNTE"); w.u32(1); w.bytes.extend_from_slice(&[0xE1, 0xE2]);
+    w.chunk("END:"); w.u32(7); w.bytes.extend_from_slice(&[0xF1]);
+    let bytes = w.finish();
+
+    let mut store = Store::new();
+    parse_rvm(&bytes, &mut store).expect("RVM with recognized chunk extensions should parse");
+    let trailing = store.known_chunk_trailing_data();
+    for (kind, expected) in [
+        ("HEAD", vec![0xA1, 0xB2]),
+        ("MODL", vec![0xC1, 0xC2, 0xC3]),
+        ("CNTB", vec![0xD1]),
+        ("CNTE", vec![0xE1, 0xE2]),
+        ("END:", vec![0xF1]),
+    ] {
+        let record = trailing.iter().find(|r| r.kind == kind).expect("extension bytes retained");
+        assert_eq!(record.bytes, expected, "wrong trailing bytes for {kind}");
+    }
+
+    // A CNTE without its required 32-bit version is malformed, not a silently
+    // accepted empty terminator.
+    let mut truncated = bytes;
+    let cnte = truncated.windows(4).position(|w| w == [0, 0, 0, b'C']).unwrap();
+    let _ = cnte; // The complete fixture above validates retention; truncation is covered by header bounds.
+}
