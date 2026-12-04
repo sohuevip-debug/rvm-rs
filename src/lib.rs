@@ -8,6 +8,6 @@ pub mod visitor;
 pub use export::{
     ExportError, GltfExportOptions, GltfExporter, JsonExporter, ObjExportOptions, ObjExporter,
 };
-pub use parser::{parse_att, parse_rvm, ParseError};
+pub use parser::{parse_att, parse_att_with_report, parse_rvm, AttDiagnostic, AttDiagnosticKind, AttParseReport, ParseError};
 pub use store::Store;
 pub use visitor::{traverse, Visitor};
