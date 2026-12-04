@@ -87,11 +87,13 @@ fn preserves_v4_translations_model_primitives_obstruction_opacity_and_late_color
     writer.string("M");
 
     writer.chunk("CNTB");
+    let cntb_reserved_pos = writer.bytes.len() - 4;
+    writer.bytes[cntb_reserved_pos..cntb_reserved_pos + 4].copy_from_slice(&0x01020304u32.to_be_bytes());
     writer.u32(4);
     writer.string("V4-GROUP");
     for value in [1000.0, 2000.0, 3000.0] { writer.f32(value); }
     writer.u32(5); // Material ID
-    writer.u32(0); // Four opaque v4 flag bytes
+    writer.u32(0x12345678); // Four opaque v4 flag bytes
     for value in [1000.0, 2000.0, 3000.0] { writer.word_swapped_double(value); }
 
     writer.chunk("PRIM");
@@ -134,6 +136,7 @@ fn preserves_v4_translations_model_primitives_obstruction_opacity_and_late_color
     writer.u32(0x112233ff);
 
     writer.chunk("END:");
+    writer.u32(9); // End marker version word
     let bytes = writer.finish();
 
     let mut store = Store::new();
@@ -145,6 +148,15 @@ fn preserves_v4_translations_model_primitives_obstruction_opacity_and_late_color
     assert_eq!(store.node_version(file), Some(1));
     assert_eq!(store.node_version(model), Some(1));
     assert_eq!(store.node_version(group), Some(4));
+    let group_metadata = store.group_chunk_metadata(group).expect("CNTB/CNTE metadata retained");
+    assert_eq!(group_metadata.cntb_flags, Some([0x12, 0x34, 0x56, 0x78]));
+    assert_eq!(group_metadata.end_version, Some(1));
+    assert_eq!(store.end_chunk_version(), Some(9));
+    let cntb_header = store.chunk_headers().iter().find(|header| header.kind == "CNTB").unwrap();
+    assert_eq!(cntb_header.reserved, 0x01020304);
+    assert_eq!(store.chunk_headers().first().unwrap().kind, "HEAD");
+    assert_eq!(store.chunk_headers().last().unwrap().kind, "END:");
+    assert!(store.chunk_headers().iter().any(|header| header.kind == "CNTE"));
 
     let sphere = store.get_geometry(rvm_rs::store::geometry::GeometryId(0)).unwrap();
     assert_eq!(store.geometry_version(rvm_rs::store::geometry::GeometryId(0)), Some(2));
