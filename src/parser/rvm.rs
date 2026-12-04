@@ -57,10 +57,11 @@ fn read_chunk(input: &[u8], offset: usize) -> Result<(String, usize, &[u8]), Par
     let next_offset =
         u32::from_be_bytes(input[offset + 16..offset + 20].try_into().unwrap()) as usize;
 
-    if next_offset > input.len() || next_offset < offset + 20 {
+    let minimum_next_offset = offset.checked_add(24).ok_or(ParseError::UnexpectedEof { offset })?;
+    if next_offset > input.len() || next_offset < minimum_next_offset {
         return Err(ParseError::InvalidChunkHeader {
             offset,
-            expected: "valid next offset".to_string(),
+            expected: "valid next offset after the 24-byte RVM chunk header".to_string(),
             found: format!("{} -> {}", chunk_type, next_offset),
         });
     }
@@ -422,13 +423,19 @@ fn parse_facet_group(data: &[u8]) -> Result<FacetGroup, ParseError> {
     }
 
     let num_polygons = read_u32(data, &mut pos)? as usize;
+    if num_polygons > data.len().saturating_sub(pos) / 4 {
+        return Err(ParseError::UnexpectedEof { offset: pos });
+    }
     let mut polygons = Vec::new();
 
     for _ in 0..num_polygons {
         if pos + 4 > data.len() {
-            break;
+            return Err(ParseError::UnexpectedEof { offset: pos });
         }
         let num_contours = read_u32(data, &mut pos)? as usize;
+        if num_contours > data.len().saturating_sub(pos) / 4 {
+            return Err(ParseError::UnexpectedEof { offset: pos });
+        }
         let mut contours = Vec::with_capacity(num_contours);
 
         for _ in 0..num_contours {
@@ -436,6 +443,9 @@ fn parse_facet_group(data: &[u8]) -> Result<FacetGroup, ParseError> {
                 return Err(ParseError::UnexpectedEof { offset: pos });
             }
             let vertex_count = read_u32(data, &mut pos)? as usize;
+            if vertex_count > data.len().saturating_sub(pos) / 24 {
+                return Err(ParseError::UnexpectedEof { offset: pos });
+            }
             let mut vertices = Vec::with_capacity(vertex_count);
             let mut normals = Vec::with_capacity(vertex_count);
 
