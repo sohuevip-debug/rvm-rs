@@ -26,6 +26,7 @@ pub struct Store {
     geometry_materials: HashMap<GeometryId, u32>,
     geometry_opacities: HashMap<GeometryId, u32>,
     color_records: Vec<ColorRecord>,
+    att_header_attributes: Vec<(StringId, StringId)>,
 }
 
 impl Store {
@@ -43,6 +44,7 @@ impl Store {
             geometry_materials: HashMap::new(),
             geometry_opacities: HashMap::new(),
             color_records: Vec::new(),
+            att_header_attributes: Vec::new(),
         }
     }
 
@@ -354,6 +356,18 @@ impl Store {
 
     pub fn color_records(&self) -> &[ColorRecord] {
         &self.color_records
+    }
+
+    /// Preserve key/value metadata from the ATT `Header Information` block.
+    pub fn push_att_header_attribute(&mut self, key: &str, value: &str) {
+        let key = self.intern_string(key);
+        let value = self.intern_string(value);
+        self.att_header_attributes.push((key, value));
+    }
+
+    /// Returns ATT header metadata as interned string pairs.
+    pub fn att_header_attributes(&self) -> &[(StringId, StringId)] {
+        &self.att_header_attributes
     }
 
     pub fn apply_rvm_colors(&mut self) {
