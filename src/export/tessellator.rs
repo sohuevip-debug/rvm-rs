@@ -1696,6 +1696,24 @@ mod facetgroup_regression_tests {
     }
 
     #[test]
+    fn diagnostics_count_invalid_polygons_without_emitting_geometry() {
+        let invalid = Polygon {
+            contours: vec![contour(&[(0.0, 0.0), (1.0, 0.0)])],
+        };
+        let group = FacetGroup {
+            polygons: vec![invalid],
+        };
+
+        let (tri, stats) = group.tessellate_with_stats(0.0, 1.0);
+
+        assert_eq!(stats.polygons_total, 1);
+        assert_eq!(stats.polygons_invalid, 1);
+        assert_eq!(stats.polygons_triangulated, 0);
+        assert_eq!(stats.triangles_emitted, 0);
+        assert!(tri.indices.is_empty());
+    }
+
+    #[test]
     fn missing_contour_normals_do_not_shift_following_contour_normals() {
         let mut first = contour(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]);
         first.normals = vec![Vec3::Z]; // deliberately incomplete
