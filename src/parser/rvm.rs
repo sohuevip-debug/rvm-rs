@@ -69,8 +69,9 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
                 parse_geometry_chunk(chunk.data, store, geo_type, &colors)?;
             }
             "COLR" => {
-                let (index, rgb) = parse_colr(chunk.data)?;
-                colors.insert(index, rgb);
+                let record = parse_colr(chunk.data)?;
+                colors.insert(record.color_index, record.rgb);
+                store.push_color_record(record);
             }
             "END:" | "END " => break,
             // Ignore known padding/extension chunks while preserving strict bounds checks.
@@ -90,6 +91,7 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
     while store.current_node().is_some() {
         store.pop_node_context();
     }
+    store.apply_rvm_colors();
     Ok(())
 }
 
@@ -189,13 +191,14 @@ fn parse_head(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
         path: store.intern_string(""),
     };
     let file_id = store.new_node(NodeKind::File(file_node));
+    store.set_node_version(file_id, version);
     store.push_node_context(file_id);
     Ok(())
 }
 
 fn parse_modl(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
     let mut pos = 0usize;
-    let _version = read_u32(data, &mut pos)?;
+    let version = read_u32(data, &mut pos)?;
     let project = read_rvm_string(data, &mut pos)?;
     let name = read_rvm_string(data, &mut pos)?;
     let model_node = ModelNode {
@@ -204,6 +207,7 @@ fn parse_modl(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
         first_color: None,
     };
     let model_id = store.new_node(NodeKind::Model(model_node));
+    store.set_node_version(model_id, version);
     store.push_node_context(model_id);
     Ok(())
 }
@@ -212,18 +216,27 @@ fn parse_cntb(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
     let mut pos = 0usize;
     let version = read_u32(data, &mut pos)?;
     let name = read_rvm_string(data, &mut pos)?;
-    let translation = Vec3::new(
+    let mut translation = Vec3::new(
         read_f32(data, &mut pos)?,
         read_f32(data, &mut pos)?,
         read_f32(data, &mut pos)?,
     ) * 0.001;
     let material = read_u32(data, &mut pos)?;
-    let transparency = if version > 2 {
-        let value = read_u8(data, &mut pos)? as u32;
-        let _flags = read_u8(data, &mut pos)?;
-        let _pad0 = read_u8(data, &mut pos)?;
-        let _pad1 = read_u8(data, &mut pos)?;
-        value.min(100)
+    let transparency = if version == 3 || version == 4 {
+        // Both versions carry four opaque flag bytes. For v4, a word-swapped
+        // double-precision translation follows these bytes.
+        let _flags = data.get(pos..pos + 4).ok_or(ParseError::UnexpectedEof { offset: pos })?;
+        pos += 4;
+        if version == 4 {
+            translation = read_word_swapped_translation(data, &mut pos)?;
+        }
+        store.current_node()
+            .and_then(|id| store.get_node(id))
+            .and_then(|node| match &node.kind {
+                NodeKind::Group(group) => Some(group.transparency),
+                _ => None,
+            })
+            .unwrap_or(0)
     } else {
         store.current_node()
             .and_then(|id| store.get_node(id))
@@ -245,19 +258,34 @@ fn parse_cntb(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
         attributes: Vec::new(),
     };
     let node_id = store.new_node(NodeKind::Group(group_node));
+    store.set_node_version(node_id, version);
     store.push_node_context(node_id);
     Ok(())
 }
 
-fn parse_colr(data: &[u8]) -> Result<(u32, u32), ParseError> {
+fn parse_colr(data: &[u8]) -> Result<ColorRecord, ParseError> {
     let mut pos = 0usize;
-    let _color_kind = read_u32(data, &mut pos)?;
+    let color_kind = read_u32(data, &mut pos)?;
     let color_index = read_u32(data, &mut pos)?;
-    let r = read_u8(data, &mut pos)? as u32;
-    let g = read_u8(data, &mut pos)? as u32;
-    let b = read_u8(data, &mut pos)? as u32;
-    let _padding = read_u8(data, &mut pos)?;
-    Ok((color_index, (r << 16) | (g << 8) | b))
+    let packed = read_u32(data, &mut pos)?;
+    let rgb = ((packed >> 24) & 0xff) << 16
+        | ((packed >> 16) & 0xff) << 8
+        | ((packed >> 8) & 0xff);
+    Ok(ColorRecord { color_kind, color_index, rgb })
+}
+
+fn read_word_swapped_double(data: &[u8], pos: &mut usize) -> Result<f64, ParseError> {
+    let low = read_u32(data, pos)? as u64;
+    let high = read_u32(data, pos)? as u64;
+    Ok(f64::from_bits((high << 32) | low))
+}
+
+fn read_word_swapped_translation(data: &[u8], pos: &mut usize) -> Result<Vec3, ParseError> {
+    Ok(Vec3::new(
+        (read_word_swapped_double(data, pos)? * 0.001) as f32,
+        (read_word_swapped_double(data, pos)? * 0.001) as f32,
+        (read_word_swapped_double(data, pos)? * 0.001) as f32,
+    ))
 }
 
 fn parse_geometry_chunk(
@@ -267,8 +295,9 @@ fn parse_geometry_chunk(
     colors: &HashMap<u32, u32>,
 ) -> Result<(), ParseError> {
     let mut pos = 0usize;
-    let _version = read_u32(data, &mut pos)?;
+    let version = read_u32(data, &mut pos)?;
     let kind_id = read_u32(data, &mut pos)?;
+    let opacity = if geo_type == GeometryType::Primitive { None } else { Some(read_u32(data, &mut pos)?) };
 
     let mut matrix = [0.0f32; 12];
     for item in &mut matrix {
@@ -294,16 +323,6 @@ fn parse_geometry_chunk(
         read_f32(data, &mut pos)?,
     );
     let bbox = crate::math::BBox3::from_min_max(bbox_min, bbox_max);
-
-    let transparency = if geo_type == GeometryType::Primitive {
-        None
-    } else {
-        let value = read_u8(data, &mut pos)? as u32;
-        let _pad0 = read_u8(data, &mut pos)?;
-        let _pad1 = read_u8(data, &mut pos)?;
-        let _pad2 = read_u8(data, &mut pos)?;
-        Some(value.min(100))
-    };
 
     let remaining = &data[pos..];
     let kind = match kind_id {
@@ -380,9 +399,9 @@ fn parse_geometry_chunk(
         }
         9 if remaining.len() >= 4 => {
             let mut p = 0;
-            // The RVM record stores sphere diameter; the geometry model stores radius.
+            // RvmSharp preserves the RVM Sphere value as Radius; its bounding box confirms this value is the radius.
             GeometryKind::Sphere(Sphere {
-                radius: read_f32(remaining, &mut p)? * 0.5,
+                radius: read_f32(remaining, &mut p)?,
             })
         }
         10 if remaining.len() >= 8 => {
@@ -396,6 +415,7 @@ fn parse_geometry_chunk(
         _ => return Err(ParseError::InvalidGeometryKind { kind: kind_id }),
     };
 
+    let mut transform = transform;
     let parent_id = store.current_node().ok_or_else(|| ParseError::InvalidChunkHeader {
         offset: 0,
         expected: "PRIM/OBST/INSU inside a CNTB group".to_string(),
@@ -410,18 +430,40 @@ fn parse_geometry_chunk(
         _ => None,
     }).unwrap_or(0);
     let color = colors.get(&material).copied().unwrap_or(0x808080);
+    // V4 primitive chunks optionally carry a 24-byte word-swapped double translation trailer.
+    let group_version = store.node_version(parent_id).unwrap_or(0);
+    let consumed = pos + geometry_payload_size(kind_id, remaining)?;
+    if group_version == 4 && data.len().saturating_sub(consumed) == 24 {
+        let mut trailer_pos = consumed;
+        let precise_translation = read_word_swapped_translation(data, &mut trailer_pos)?;
+        transform.translation = precise_translation;
+    }
 
     let geo_id = store.new_geometry(parent_id, kind);
     if let Some(geo) = store.get_geometry_mut(geo_id) {
         geo.transform = transform;
         geo.geo_type = geo_type;
-        geo.transparency = transparency.unwrap_or(parent_transparency);
+        geo.transparency = if let Some(raw_opacity) = opacity { raw_opacity.min(100) } else { parent_transparency };
         geo.color = color;
         geo.color_rgb = color;
         geo.bbox_local = bbox;
         geo.bbox_world = bbox.transform(&transform);
     }
+    store.set_geometry_version(geo_id, version);
+    store.set_geometry_material(geo_id, material);
     Ok(())
+}
+
+fn geometry_payload_size(kind_id: u32, remaining: &[u8]) -> Result<usize, ParseError> {
+    let fixed = match kind_id {
+        1 => 28, 2 => 12, 3 => 16, 4 => 12, 5 | 6 => 8, 7 => 36, 8 => 8, 9 => 4, 10 => 8,
+        11 => return Ok(remaining.len()),
+        _ => return Err(ParseError::InvalidGeometryKind { kind: kind_id }),
+    };
+    if remaining.len() < fixed {
+        return Err(ParseError::UnexpectedEof { offset: remaining.len() });
+    }
+    Ok(fixed)
 }
 
 fn parse_facet_group(data: &[u8]) -> Result<FacetGroup, ParseError> {
