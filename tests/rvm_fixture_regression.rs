@@ -108,6 +108,14 @@ fn preserves_v4_translations_model_primitives_obstruction_opacity_and_late_color
     writer.identity_matrix_and_bbox(1.0);
     for value in [2.0, 2.0, 2.0] { writer.f32(value); }
 
+    // Unknown extension chunks must retain their complete raw bytes and parent context.
+    let unknown_offset = writer.bytes.len();
+    writer.chunk("XTRA");
+    writer.bytes[writer.bytes.len() - 4..].copy_from_slice(&0xA1B2C3D4u32.to_be_bytes());
+    writer.u32(0x11223344);
+    writer.u32(0x55667788);
+    let unknown_end = writer.bytes.len();
+
     writer.chunk("CNTE");
     writer.u32(1);
 
@@ -145,6 +153,13 @@ fn preserves_v4_translations_model_primitives_obstruction_opacity_and_late_color
     let obstruction_id = rvm_rs::store::geometry::GeometryId(1);
     assert_eq!(store.geometry_opacity(obstruction_id), Some(0x12345678));
     assert_eq!(store.get_geometry(obstruction_id).unwrap().geo_type, rvm_rs::store::geometry::GeometryType::Obstruction);
+
+    let unknown = &store.unknown_chunks()[0];
+    assert_eq!(unknown.kind, "XTRA");
+    assert_eq!(unknown.offset, unknown_offset);
+    assert_eq!(unknown.reserved, 0xA1B2C3D4);
+    assert_eq!(unknown.parent, Some(group));
+    assert_eq!(unknown.raw_bytes, bytes[unknown_offset..unknown_end]);
 
     let model_geometry = store.get_node(model).unwrap().first_geometry.expect("model-level PRIM must be linked");
     assert_eq!(model_geometry, rvm_rs::store::geometry::GeometryId(2));
