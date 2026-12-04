@@ -34,7 +34,7 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
                 };
                 parse_geometry_chunk(chunk_data, store, geo_type, current_color)?;
             }
-            "END" | "END\0" => break,
+            "END" | "END\0" | "END:" => break,
             _ => { /* 未知块直接跳过 */ }
         }
 
@@ -106,29 +106,35 @@ fn read_f32(data: &[u8], pos: &mut usize) -> Result<f32, ParseError> {
     Ok(v)
 }
 
-fn parse_head(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
-    if data.len() < 12 {
-        return Err(ParseError::UnexpectedEof { offset: data.len() });
+fn read_rvm_string(data: &[u8], pos: &mut usize) -> Result<String, ParseError> {
+    let words = read_u32(data, pos)? as usize;
+    let byte_len = words.checked_mul(4).ok_or(ParseError::UnexpectedEof { offset: *pos })?;
+    let end = pos.checked_add(byte_len).ok_or(ParseError::UnexpectedEof { offset: *pos })?;
+    if end > data.len() {
+        return Err(ParseError::UnexpectedEof { offset: *pos });
     }
+    let value = data[*pos..end].split(|byte| *byte == 0).next().unwrap_or(&[]);
+    *pos = end;
+    Ok(String::from_utf8_lossy(value).trim_end().to_string())
+}
 
-    let text_bytes = &data[12..];
-    let mut parts = text_bytes
-        .split(|b| *b == 0)
-        .filter_map(|s| std::str::from_utf8(s).ok())
-        .filter(|s| !s.is_empty());
-
-    let info = parts.next().unwrap_or_default();
-    let note = parts.next().unwrap_or_default();
-    let date = parts.next().unwrap_or_default();
-    let user = parts.next().unwrap_or_default();
-    let encoding = parts.next().unwrap_or("UTF-8");
+fn parse_head(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
+    // read_chunk retains the last 4-byte chunk-header field at data[0].
+    let mut pos = 0usize;
+    let _header_reserved = read_u32(data, &mut pos)?;
+    let version = read_u32(data, &mut pos)?;
+    let info = read_rvm_string(data, &mut pos)?;
+    let note = read_rvm_string(data, &mut pos)?;
+    let date = read_rvm_string(data, &mut pos)?;
+    let user = read_rvm_string(data, &mut pos)?;
+    let encoding = if version >= 2 { read_rvm_string(data, &mut pos)? } else { String::new() };
 
     let file_node = FileNode {
-        info: store.intern_string(info),
-        note: store.intern_string(note),
-        date: store.intern_string(date),
-        user: store.intern_string(user),
-        encoding: store.intern_string(encoding),
+        info: store.intern_string(&info),
+        note: store.intern_string(&note),
+        date: store.intern_string(&date),
+        user: store.intern_string(&user),
+        encoding: store.intern_string(&encoding),
         path: store.intern_string(""),
     };
 
@@ -138,26 +144,11 @@ fn parse_head(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
 }
 
 fn parse_modl(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
-    if data.len() < 12 {
-        return Err(ParseError::UnexpectedEof { offset: data.len() });
-    }
-
-    let name_words = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
-    let name_end = 12 + name_words * 4;
-    if name_end > data.len() {
-        return Err(ParseError::UnexpectedEof { offset: name_end });
-    }
-
-    let model_name = decode_padded_string(&data[12..name_end]);
-    let mut project = model_name.clone();
-
-    if data.len() >= name_end + 4 {
-        let rest = &data[name_end + 4..];
-        let candidate = decode_padded_string(rest);
-        if !candidate.is_empty() {
-            project = candidate;
-        }
-    }
+    let mut pos = 0usize;
+    let _header_reserved = read_u32(data, &mut pos)?;
+    let _version = read_u32(data, &mut pos)?;
+    let project = read_rvm_string(data, &mut pos)?;
+    let model_name = read_rvm_string(data, &mut pos)?;
 
     let model_node = ModelNode {
         project: store.intern_string(&project),
@@ -171,35 +162,35 @@ fn parse_modl(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
 }
 
 fn parse_cntb(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
-    if data.len() < 12 {
-        return Err(ParseError::UnexpectedEof { offset: data.len() });
-    }
+    let mut pos = 0usize;
+    let _header_reserved = read_u32(data, &mut pos)?;
+    let version = read_u32(data, &mut pos)?;
+    let name = read_rvm_string(data, &mut pos)?;
 
-    let name_words = u32::from_be_bytes(data[8..12].try_into().unwrap()) as usize;
-    let name_end = 12 + name_words * 4;
-    if name_end > data.len() {
-        return Err(ParseError::UnexpectedEof { offset: name_end });
-    }
+    let translation = Vec3::new(
+        read_f32(data, &mut pos)?,
+        read_f32(data, &mut pos)?,
+        read_f32(data, &mut pos)?,
+    ) * 0.001;
+    let material = read_u32(data, &mut pos)?;
 
-    let name = decode_padded_string(&data[12..name_end]);
-    let mut translation = glam::Vec3::ZERO;
-    let mut material = 0u32;
-
-    if data.len() >= name_end + 16 {
-        let tail = &data[name_end..name_end + 16];
-        translation = glam::Vec3::new(
-            f32::from_bits(u32::from_be_bytes(tail[0..4].try_into().unwrap())),
-            f32::from_bits(u32::from_be_bytes(tail[4..8].try_into().unwrap())),
-            f32::from_bits(u32::from_be_bytes(tail[8..12].try_into().unwrap())),
-        );
-        material = u32::from_be_bytes(tail[12..16].try_into().unwrap());
-    }
+    let inherited_transparency = store.current_node()
+        .and_then(|id| store.get_node(id))
+        .and_then(|node| match &node.kind {
+            NodeKind::Group(group) => Some(group.transparency),
+            _ => None,
+        }).unwrap_or(0);
+    let transparency = if version > 2 {
+        (read_u32(data, &mut pos)? >> 24) & 0xff
+    } else {
+        inherited_transparency
+    };
 
     let group_node = GroupNode {
         name: store.intern_string(&name),
         translation,
         material,
-        transparency: 0,
+        transparency,
         id: -1,
         bbox_world: crate::math::BBox3::new(),
         first_geometry: None,
@@ -212,7 +203,13 @@ fn parse_cntb(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
 }
 
 fn parse_cnte(store: &mut Store) {
-    store.pop_node_context();
+    let is_group = store.current_node()
+        .and_then(|id| store.get_node(id))
+        .map(|node| matches!(node.kind, NodeKind::Group(_)))
+        .unwrap_or(false);
+    if is_group {
+        store.pop_node_context();
+    }
 }
 
 fn parse_colr(data: &[u8]) -> Result<u32, ParseError> {
@@ -236,8 +233,8 @@ fn parse_geometry_chunk(
     }
 
     let mut pos = 0usize;
+    let _header_reserved = read_u32(data, &mut pos)?;
     let _version = read_u32(data, &mut pos)?;
-    let _flags = read_u32(data, &mut pos)?;
     let kind_id = read_u32(data, &mut pos)?;
 
     // RVM 使用列优先 3x4 矩阵，字段顺序为：
@@ -280,6 +277,17 @@ fn parse_geometry_chunk(
     );
     let bbox = crate::math::BBox3::from_min_max(bbox_min, bbox_max);
 
+    let inherited_transparency = store.current_node()
+        .and_then(|id| store.get_node(id))
+        .and_then(|node| match &node.kind {
+            NodeKind::Group(group) => Some(group.transparency),
+            _ => None,
+        }).unwrap_or(0);
+    let transparency = if geo_type == GeometryType::Primitive {
+        inherited_transparency
+    } else {
+        (read_u32(data, &mut pos)? >> 24) & 0xff
+    };
     let remaining = &data[pos..];
     let kind = match kind_id {
         1 if remaining.len() >= 28 => {
@@ -398,6 +406,7 @@ fn parse_geometry_chunk(
             geo.geo_type = geo_type;
             geo.color = current_color;
             geo.color_rgb = current_color;
+            geo.transparency = transparency;
             geo.bbox_local = bbox;
             geo.bbox_world = bbox.transform(&transform);
         }
