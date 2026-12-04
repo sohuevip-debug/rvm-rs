@@ -1,7 +1,7 @@
 use crate::parser::ParseError;
 use crate::store::geometry::*;
 use crate::store::node::*;
-use crate::store::{ChunkHeaderRecord, Store, UnknownChunk};
+use crate::store::{ChunkHeaderRecord, KnownChunkTrailingData, Store, UnknownChunk};
 use glam::{Affine3A, Mat3A, Vec3};
 use std::collections::HashMap;
 use std::convert::TryInto;
@@ -30,7 +30,11 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
         });
     }
     store.push_chunk_header(ChunkHeaderRecord { kind: head.kind.clone(), offset, reserved: head.reserved, parent: store.current_node(), payload_len: head.data.len() });
-    parse_head(head.data, store)?;
+    let consumed = parse_head(head.data, store)?;
+    store.push_known_chunk_trailing_data(KnownChunkTrailingData {
+        kind: head.kind.clone(), offset: offset + CHUNK_HEADER_SIZE + consumed,
+        bytes: head.data[consumed..].to_vec(),
+    });
     offset = head.next_offset;
 
     let model = read_chunk(input, offset)?;
@@ -42,7 +46,11 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
         });
     }
     store.push_chunk_header(ChunkHeaderRecord { kind: model.kind.clone(), offset, reserved: model.reserved, parent: store.current_node(), payload_len: model.data.len() });
-    parse_modl(model.data, store)?;
+    let consumed = parse_modl(model.data, store)?;
+    store.push_known_chunk_trailing_data(KnownChunkTrailingData {
+        kind: model.kind.clone(), offset: offset + CHUNK_HEADER_SIZE + consumed,
+        bytes: model.data[consumed..].to_vec(),
+    });
     offset = model.next_offset;
 
     while offset < input.len() {
@@ -56,22 +64,26 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
         let chunk = read_chunk(input, offset)?;
         store.push_chunk_header(ChunkHeaderRecord { kind: chunk.kind.clone(), offset, reserved: chunk.reserved, parent: store.current_node(), payload_len: chunk.data.len() });
         match chunk.kind.as_str() {
-            "CNTB" => parse_cntb(chunk.data, store)?,
+            "CNTB" => {
+                let consumed = parse_cntb(chunk.data, store)?;
+                store.push_known_chunk_trailing_data(KnownChunkTrailingData {
+                    kind: chunk.kind.clone(), offset: offset + CHUNK_HEADER_SIZE + consumed,
+                    bytes: chunk.data[consumed..].to_vec(),
+                });
+            }
             "CNTE" => {
                 // The terminator carries its own version word; retain it without
                 // assuming it must match the corresponding CNTB version.
-                let end_version = if chunk.data.len() >= 4 {
-                    Some(read_u32_at(chunk.data, 0)?)
-                } else {
-                    None
-                };
+                let end_version = read_u32_at(chunk.data, 0)?;
+                store.push_known_chunk_trailing_data(KnownChunkTrailingData {
+                    kind: chunk.kind.clone(), offset: offset + CHUNK_HEADER_SIZE + 4,
+                    bytes: chunk.data[4..].to_vec(),
+                });
                 // Some AVEVA Marine files contain an extra CNTE at root level.
                 if let Some(id) = store.current_node().filter(|id| {
                     matches!(store.get_node(*id).map(|node| &node.kind), Some(NodeKind::Group(_)))
                 }) {
-                    if let Some(version) = end_version {
-                        store.set_group_end_version(id, version);
-                    }
+                    store.set_group_end_version(id, end_version);
                     store.pop_node_context();
                 }
             }
@@ -84,14 +96,21 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
                 parse_geometry_chunk(chunk.data, store, geo_type, &colors)?;
             }
             "COLR" => {
-                let record = parse_colr(chunk.data)?;
+                let (record, consumed) = parse_colr(chunk.data)?;
                 colors.insert(record.color_index, record.rgb);
                 store.push_color_record(record);
+                store.push_known_chunk_trailing_data(KnownChunkTrailingData {
+                    kind: chunk.kind.clone(), offset: offset + CHUNK_HEADER_SIZE + consumed,
+                    bytes: chunk.data[consumed..].to_vec(),
+                });
             }
             "END:" | "END " => {
-                if chunk.data.len() >= 4 {
-                    store.set_end_chunk_version(read_u32_at(chunk.data, 0)?);
-                }
+                let version = read_u32_at(chunk.data, 0)?;
+                store.set_end_chunk_version(version);
+                store.push_known_chunk_trailing_data(KnownChunkTrailingData {
+                    kind: chunk.kind.clone(), offset: offset + CHUNK_HEADER_SIZE + 4,
+                    bytes: chunk.data[4..].to_vec(),
+                });
                 break;
             },
             // Preserve extension chunks instead of silently discarding data we do not understand.
@@ -200,7 +219,7 @@ fn read_rvm_string(data: &[u8], pos: &mut usize) -> Result<String, ParseError> {
     Ok(String::from_utf8_lossy(visible).into_owned())
 }
 
-fn parse_head(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
+fn parse_head(data: &[u8], store: &mut Store) -> Result<usize, ParseError> {
     let mut pos = 0usize;
     let version = read_u32(data, &mut pos)?;
     let info = read_rvm_string(data, &mut pos)?;
@@ -224,10 +243,10 @@ fn parse_head(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
     let file_id = store.new_node(NodeKind::File(file_node));
     store.set_node_version(file_id, version);
     store.push_node_context(file_id);
-    Ok(())
+    Ok(pos)
 }
 
-fn parse_modl(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
+fn parse_modl(data: &[u8], store: &mut Store) -> Result<usize, ParseError> {
     let mut pos = 0usize;
     let version = read_u32(data, &mut pos)?;
     let project = read_rvm_string(data, &mut pos)?;
@@ -240,10 +259,10 @@ fn parse_modl(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
     let model_id = store.new_node(NodeKind::Model(model_node));
     store.set_node_version(model_id, version);
     store.push_node_context(model_id);
-    Ok(())
+    Ok(pos)
 }
 
-fn parse_cntb(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
+fn parse_cntb(data: &[u8], store: &mut Store) -> Result<usize, ParseError> {
     let mut pos = 0usize;
     let version = read_u32(data, &mut pos)?;
     let name = read_rvm_string(data, &mut pos)?;
@@ -300,10 +319,10 @@ fn parse_cntb(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
     }
     store.set_node_version(node_id, version);
     store.push_node_context(node_id);
-    Ok(())
+    Ok(pos)
 }
 
-fn parse_colr(data: &[u8]) -> Result<ColorRecord, ParseError> {
+fn parse_colr(data: &[u8]) -> Result<(ColorRecord, usize), ParseError> {
     let mut pos = 0usize;
     let color_kind = read_u32(data, &mut pos)?;
     let color_index = read_u32(data, &mut pos)?;
@@ -312,7 +331,7 @@ fn parse_colr(data: &[u8]) -> Result<ColorRecord, ParseError> {
         | ((packed >> 16) & 0xff) << 8
         | ((packed >> 8) & 0xff);
     let alpha = (packed & 0xff) as u8;
-    Ok(ColorRecord { color_kind, color_index, rgb, alpha })
+    Ok((ColorRecord { color_kind, color_index, rgb, alpha }, pos))
 }
 
 fn read_word_swapped_double(data: &[u8], pos: &mut usize) -> Result<f64, ParseError> {
