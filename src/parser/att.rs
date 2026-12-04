@@ -178,3 +178,86 @@ fn parse_attribute_line<'a>(
     }
     Ok(attributes)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::node::{FileNode, GroupNode, ModelNode, NodeKind};
+
+    #[test]
+    fn parses_cadc_header_and_matches_top_level_model_groups() {
+        let mut store = Store::new();
+        let file = store.new_node(NodeKind::File(FileNode {
+            info: store.intern_string("info"),
+            note: store.intern_string(""),
+            date: store.intern_string(""),
+            user: store.intern_string(""),
+            encoding: store.intern_string("UTF-8"),
+            path: store.intern_string(""),
+        }));
+        store.push_node_context(file);
+        let model = store.new_node(NodeKind::Model(ModelNode {
+            project: store.intern_string("P"),
+            name: store.intern_string("M"),
+            first_color: None,
+        }));
+        store.push_node_context(model);
+        let hull = store.new_node(NodeKind::Group(GroupNode {
+            name: store.intern_string("Hull"),
+            translation: glam::Vec3::ZERO,
+            material: 0,
+            transparency: 0,
+            id: -1,
+            bbox_world: crate::math::BBox3::new(),
+            first_geometry: None,
+            attributes: Vec::new(),
+        }));
+        store.push_node_context(hull);
+        let panel = store.new_node(NodeKind::Group(GroupNode {
+            name: store.intern_string("Panel"),
+            translation: glam::Vec3::ZERO,
+            material: 0,
+            transparency: 0,
+            id: -1,
+            bbox_world: crate::math::BBox3::new(),
+            first_geometry: None,
+            attributes: Vec::new(),
+        }));
+        store.pop_node_context();
+        store.pop_node_context();
+        store.pop_node_context();
+
+        let att = concat!(
+            "CADC_Attributes_File v1.0, start_separator: NEW, end_separator: END, name_end:=, sep: &end&\n",
+            "NEW Header Information\n",
+            "FORMAT_VERSION=1&end&SOURCE='test'\n",
+            "END\n",
+            "NEW Hull\n",
+            "CODE=HULL-01&end&DESCRIPTION='Outer shell'\n",
+            "  NEW Panel\n",
+            "  MATERIAL='Steel'\n",
+            "  END\n",
+            "END\n",
+        );
+
+        parse_att(att, &mut store).expect("ATT should parse");
+
+        let group_attributes = |id: NodeId, store: &Store| -> Vec<(String, String)> {
+            match &store.get_node(id).unwrap().kind {
+                NodeKind::Group(group) => group.attributes.iter().map(|attribute| (
+                    store.get_string(attribute.key).to_string(),
+                    store.get_string(attribute.value).to_string(),
+                )).collect(),
+                _ => panic!("expected group"),
+            }
+        };
+        assert_eq!(group_attributes(hull, &store), vec![
+            ("CODE".to_string(), "HULL-01".to_string()),
+            ("DESCRIPTION".to_string(), "Outer shell".to_string()),
+        ]);
+        assert_eq!(group_attributes(panel, &store), vec![
+            ("MATERIAL".to_string(), "Steel".to_string()),
+        ]);
+    }
+}
