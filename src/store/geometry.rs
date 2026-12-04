@@ -39,6 +39,8 @@ pub struct ColorRecord {
     pub color_kind: u32,
     pub color_index: u32,
     pub rgb: u32,
+    /// The low byte of the packed COLR value; retained without assuming its meaning.
+    pub alpha: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
