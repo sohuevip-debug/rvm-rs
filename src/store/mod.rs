@@ -390,39 +390,32 @@ impl Store {
 
     fn append_geometry(&mut self, parent: NodeId, geometry: GeometryId) {
         let parent_idx = parent.0 as usize;
-        if parent_idx >= self.nodes.len() {
-            return;
-        }
         let geometry_idx = geometry.0 as usize;
-        if geometry_idx >= self.geometries.len() {
+        if parent_idx >= self.nodes.len() || geometry_idx >= self.geometries.len() {
             return;
         }
         self.geometries[geometry_idx].next = None;
 
-        let is_group = matches!(self.nodes[parent_idx].kind, NodeKind::Group(_));
-        let first = if is_group {
-            match &self.nodes[parent_idx].kind {
-                NodeKind::Group(group) => group.first_geometry,
-                _ => None,
-            }
-        } else {
-            self.nodes[parent_idx].first_geometry
+        let first = match &self.nodes[parent_idx].kind {
+            NodeKind::Group(group) => group.first_geometry,
+            NodeKind::Model(_) => self.nodes[parent_idx].first_geometry,
+            NodeKind::File(_) => return,
         };
-        if first.is_none() {
-            self.nodes[parent_idx].first_geometry = Some(geometry);
-            if let NodeKind::Group(ref mut group) = self.nodes[parent_idx].kind {
-                group.first_geometry = Some(geometry);
-            }
-        } else {
-            let mut tail = first;
-                while let Some(tail_id) = tail {
-                    let next = self.geometries[tail_id.0 as usize].next;
-                    if next.is_none() {
-                        self.geometries[tail_id.0 as usize].next = Some(geometry);
+
+        if let Some(mut tail) = first {
+            loop {
+                match self.geometries[tail.0 as usize].next {
+                    Some(next) => tail = next,
+                    None => {
+                        self.geometries[tail.0 as usize].next = Some(geometry);
                         break;
                     }
-                    tail = next;
                 }
+            }
+        } else {
+            self.nodes[parent_idx].first_geometry = Some(geometry);
+            if let NodeKind::Group(group) = &mut self.nodes[parent_idx].kind {
+                group.first_geometry = Some(geometry);
             }
         }
     }
