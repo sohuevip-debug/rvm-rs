@@ -8,7 +8,7 @@ pub use cache::{CacheStats, GeometryCache};
 pub use gltf::{GltfExportOptions, GltfExporter};
 pub use json::JsonExporter;
 pub use obj::{ObjExportOptions, ObjExporter};
-pub use tessellator::{Tessellate, Triangulation};
+pub use tessellator::{FacetGroupTessellationStats, Tessellate, Triangulation};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
