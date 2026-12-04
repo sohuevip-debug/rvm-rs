@@ -5,8 +5,45 @@ use crate::store::Store;
 use std::collections::HashSet;
 
 pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
-    let lines: Vec<&str> = input.lines().collect();
-    let mut node_stack: Vec<(usize, NodeId)> = Vec::new(); // (indent_level, node_id)
+    let mut lines = input.lines().peekable();
+    let mut start_separator = "NEW".to_string();
+    let mut end_separator = "END".to_string();
+    let mut name_separator = ":=".to_string();
+    let mut value_separator = "&end&".to_string();
+
+    if let Some(first) = lines.peek().copied() {
+        if first.trim_start_matches('\u{feff}').starts_with("CADC_Attributes_File") {
+            let header = lines.next().unwrap_or_default();
+            for field in header.split(',').skip(1) {
+                let field = field.trim();
+                if let Some((key, value)) = field.split_once(':') {
+                    let key = key.trim().to_ascii_lowercase();
+                    let value = value.trim();
+                    match key.as_str() {
+                        "start_separator" => start_separator = value.to_string(),
+                        "end_separator" => end_separator = value.to_string(),
+                        "name_end" => {
+                            name_separator = if value.starts_with(":=") { ":=".to_string() } else { value.to_string() };
+                        }
+                        "sep" | "separator" => value_separator = value.to_string(),
+                        _ => {}
+                    }
+                }
+            }
+
+            let header_marker = format!("{start_separator} Header Information");
+            if lines.peek().is_some_and(|line| line.trim().starts_with(&header_marker)) {
+                lines.next();
+                for line in lines.by_ref() {
+                    if line.trim_end().ends_with(&end_separator) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut node_stack: Vec<(usize, NodeId)> = Vec::new();
     let mut used_nodes: HashSet<NodeId> = HashSet::new();
 
     for line in lines {
@@ -17,15 +54,8 @@ pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
         let indent = count_indentation(line);
         let trimmed = line.trim();
 
-        if trimmed.starts_with("NEW") {
-            // Extract name from NEW line
-            let name = trimmed
-                .strip_prefix("NEW")
-                .unwrap_or("")
-                .trim()
-                .trim_matches(|c| c == '\'' || c == '"');
-
-            // Pop stack until we find the right parent level
+        if let Some(name_part) = trimmed.strip_prefix(&start_separator) {
+            let name = name_part.trim().trim_matches(|c| c == '\'' || c == '"');
             while let Some(&(parent_indent, _)) = node_stack.last() {
                 if parent_indent < indent {
                     break;
@@ -33,7 +63,6 @@ pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
                 node_stack.pop();
             }
 
-            // Locate the matching node in the existing store (prefer child of current stack top)
             let target = if let Some(&(_, parent_id)) = node_stack.last() {
                 find_child_group_by_name(store, parent_id, name, &used_nodes)
             } else {
@@ -44,30 +73,18 @@ pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
                 used_nodes.insert(node_id);
                 node_stack.push((indent, node_id));
             }
-        } else if trimmed == "END" {
-            // Pop the current node from stack
+        } else if trimmed == end_separator {
             node_stack.pop();
-        } else if trimmed.contains(":=") {
-            // Parse attribute line
-            let attributes = parse_attribute_line(trimmed)?;
-
-            // Add attributes to the current node
+        } else if trimmed.contains(&name_separator) {
+            let attributes = parse_attribute_line(trimmed, &name_separator, &value_separator)?;
             if let Some(&(_, node_id)) = node_stack.last() {
-                // First, intern all strings
                 let interned_attrs: Vec<(StringId, StringId)> = attributes
                     .iter()
-                    .map(|(k, v)| (store.intern_string(k), store.intern_string(v)))
+                    .map(|(key, value)| (store.intern_string(key), store.intern_string(value)))
                     .collect();
-
-                // Then, add them to the node
                 if let Some(node) = store.get_node_mut(node_id) {
                     if let NodeKind::Group(ref mut group) = node.kind {
-                        for (key_id, value_id) in interned_attrs {
-                            group.attributes.push(Attribute {
-                                key: key_id,
-                                value: value_id,
-                            });
-                        }
+                        group.attributes.extend(interned_attrs.into_iter().map(|(key, value)| Attribute { key, value }));
                     }
                 }
             }
@@ -117,7 +134,6 @@ fn find_child_group_by_name(
     used: &HashSet<NodeId>,
 ) -> Option<NodeId> {
     let mut child = store.get_node(parent).and_then(|node| node.first_child);
-
     while let Some(id) = child {
         if !used.contains(&id) {
             if let Some(node) = store.get_node(id) {
@@ -130,33 +146,35 @@ fn find_child_group_by_name(
                 continue;
             }
         }
-        child = store.get_node(id).and_then(|n| n.next);
+        child = store.get_node(id).and_then(|node| node.next);
     }
     None
 }
 
-fn parse_attribute_line(line: &str) -> Result<Vec<(&str, &str)>, ParseError> {
+fn parse_attribute_line<'a>(
+    line: &'a str,
+    name_separator: &str,
+    value_separator: &str,
+) -> Result<Vec<(&'a str, &'a str)>, ParseError> {
     let mut attributes = Vec::new();
-
-    // Split by &end& separator
-    let parts: Vec<&str> = line.split("&end&").collect();
-
-    for part in parts {
+    for part in line.split(value_separator) {
         let part = part.trim();
         if part.is_empty() {
             continue;
         }
-
-        if let Some(pos) = part.find(":=") {
-            let key = part[..pos].trim();
-            let value = part[pos + 2..].trim();
-
-            // Remove quotes from value
-            let value = value.trim_matches(|c| c == '\'' || c == '"');
-
+        if let Some((key, raw_value)) = part.split_once(name_separator) {
+            let key = key.trim();
+            let raw_value = raw_value.trim();
+            let value = if raw_value.len() >= 2
+                && ((raw_value.starts_with('\'') && raw_value.ends_with('\''))
+                    || (raw_value.starts_with('"') && raw_value.ends_with('"')))
+            {
+                &raw_value[1..raw_value.len() - 1]
+            } else {
+                raw_value
+            };
             attributes.push((key, value));
         }
     }
-
     Ok(attributes)
 }
