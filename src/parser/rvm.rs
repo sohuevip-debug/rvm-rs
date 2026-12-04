@@ -284,7 +284,8 @@ fn parse_colr(data: &[u8]) -> Result<ColorRecord, ParseError> {
     let rgb = ((packed >> 24) & 0xff) << 16
         | ((packed >> 16) & 0xff) << 8
         | ((packed >> 8) & 0xff);
-    Ok(ColorRecord { color_kind, color_index, rgb })
+    let alpha = (packed & 0xff) as u8;
+    Ok(ColorRecord { color_kind, color_index, rgb, alpha })
 }
 
 fn read_word_swapped_double(data: &[u8], pos: &mut usize) -> Result<f64, ParseError> {
