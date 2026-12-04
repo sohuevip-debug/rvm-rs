@@ -26,8 +26,8 @@ fn traverse_node<V: Visitor>(store: &mut Store, node_id: NodeId, visitor: &mut V
 
     visitor.visit_node(node_id, &node, store);
 
-    if let crate::store::NodeKind::Group(ref group) = node.kind {
-        let mut geo_id = group.first_geometry;
+    {
+        let mut geo_id = node.first_geometry;
         while let Some(id) = geo_id {
             let (geometry, next_id) = match store.get_geometry(id) {
                 Some(geometry) => (geometry.clone(), geometry.next),
