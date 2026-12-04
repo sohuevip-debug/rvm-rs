@@ -390,8 +390,25 @@ fn parse_geometry_chunk(
 
     let remaining = &data[pos..];
     let mut facet_payload_size = None;
+
+    // Validate fixed-size primitive payloads before decoding. Without this
+    // preflight, a truncated known primitive fell through to InvalidGeometryKind,
+    // incorrectly reporting a valid kind as unsupported.
+    if kind_id != 11 {
+        let expected = match kind_id {
+            1 => 28, 2 => 12, 3 => 16, 4 => 12, 5 | 6 => 8,
+            7 => 36, 8 => 8, 9 => 4, 10 => 8,
+            _ => return Err(ParseError::InvalidGeometryKind { kind: kind_id }),
+        };
+        if remaining.len() < expected {
+            return Err(ParseError::UnexpectedEof {
+                offset: pos + remaining.len(),
+            });
+        }
+    }
+
     let kind = match kind_id {
-        1 if remaining.len() >= 28 => {
+        1 => {
             let mut p = 0;
             GeometryKind::Pyramid(Pyramid {
                 bottom: [read_f32(remaining, &mut p)?, read_f32(remaining, &mut p)?],
@@ -400,7 +417,7 @@ fn parse_geometry_chunk(
                 height: read_f32(remaining, &mut p)?,
             })
         }
-        2 if remaining.len() >= 12 => {
+        2 => {
             let mut p = 0;
             GeometryKind::Box(Box {
                 lengths: [
@@ -410,7 +427,7 @@ fn parse_geometry_chunk(
                 ],
             })
         }
-        3 if remaining.len() >= 16 => {
+        3 => {
             let mut p = 0;
             GeometryKind::RectangularTorus(RectangularTorus {
                 inner_radius: read_f32(remaining, &mut p)?,
@@ -419,7 +436,7 @@ fn parse_geometry_chunk(
                 angle: read_f32(remaining, &mut p)?,
             })
         }
-        4 if remaining.len() >= 12 => {
+        4 => {
             let mut p = 0;
             GeometryKind::CircularTorus(CircularTorus {
                 offset: read_f32(remaining, &mut p)?,
@@ -427,21 +444,21 @@ fn parse_geometry_chunk(
                 angle: read_f32(remaining, &mut p)?,
             })
         }
-        5 if remaining.len() >= 8 => {
+        5 => {
             let mut p = 0;
             GeometryKind::EllipticalDish(EllipticalDish {
                 base_radius: read_f32(remaining, &mut p)?,
                 height: read_f32(remaining, &mut p)?,
             })
         }
-        6 if remaining.len() >= 8 => {
+        6 => {
             let mut p = 0;
             GeometryKind::SphericalDish(SphericalDish {
                 base_radius: read_f32(remaining, &mut p)?,
                 height: read_f32(remaining, &mut p)?,
             })
         }
-        7 if remaining.len() >= 36 => {
+        7 => {
             let mut p = 0;
             GeometryKind::Snout(Snout {
                 radius_bottom: read_f32(remaining, &mut p)?,
@@ -455,21 +472,21 @@ fn parse_geometry_chunk(
                 top_shear_y: read_f32(remaining, &mut p)?,
             })
         }
-        8 if remaining.len() >= 8 => {
+        8 => {
             let mut p = 0;
             GeometryKind::Cylinder(Cylinder {
                 radius: read_f32(remaining, &mut p)?,
                 height: read_f32(remaining, &mut p)?,
             })
         }
-        9 if remaining.len() >= 4 => {
+        9 => {
             let mut p = 0;
             // RvmSharp preserves the RVM Sphere value as Radius; its bounding box confirms this value is the radius.
             GeometryKind::Sphere(Sphere {
                 radius: read_f32(remaining, &mut p)?,
             })
         }
-        10 if remaining.len() >= 8 => {
+        10 => {
             let mut p = 0;
             GeometryKind::Line(Line {
                 start_radius: read_f32(remaining, &mut p)?,
