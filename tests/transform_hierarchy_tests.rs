@@ -4,8 +4,12 @@ use rvm_rs::store::{
     Attribute, FileNode, GeometryKind, GroupNode, ModelNode, NodeId, NodeKind, Store,
 };
 use rvm_rs::transform::{discard_groups_from_file, flatten_keep_from_file, flatten_regex};
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn build_sample_store() -> Store {
     let mut store = Store::new();
@@ -97,13 +101,24 @@ fn add_group_geometry(store: &mut Store, group_id: NodeId, radius: f32, height: 
 }
 
 fn temp_file_with_content(content: &str) -> PathBuf {
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("time should be monotonic")
-        .as_nanos();
-    let path = std::env::temp_dir().join(format!("rvm_rs_transform_tags_{unique}.txt"));
-    std::fs::write(&path, content).expect("write temp tag file");
-    path
+    loop {
+        let unique = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "rvm_rs_transform_tags_{}_{}.txt",
+            std::process::id(),
+            unique
+        ));
+
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(content.as_bytes())
+                    .expect("write temp tag file");
+                return path;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => panic!("create temp tag file: {error}"),
+        }
+    }
 }
 
 fn group_exists(store: &Store, name: &str) -> bool {
