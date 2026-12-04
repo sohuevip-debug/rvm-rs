@@ -228,7 +228,7 @@ fn parse_geometry_chunk(
     geo_type: GeometryType,
     current_color: u32,
 ) -> Result<(), ParseError> {
-    // Minimum size: version(4) + flags(4) + kind(4) + matrix(48) + bbox(24) = 84 bytes
+    // Minimum size: reserved(4) + version(4) + kind(4) + matrix(48) + bbox(24) = 84 bytes
     if data.len() < 84 {
         return Err(ParseError::UnexpectedEof { offset: data.len() });
     }
