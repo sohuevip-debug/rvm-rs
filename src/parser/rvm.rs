@@ -115,7 +115,7 @@ fn read_rvm_string(data: &[u8], pos: &mut usize) -> Result<String, ParseError> {
     }
     let value = data[*pos..end].split(|byte| *byte == 0).next().unwrap_or(&[]);
     *pos = end;
-    Ok(String::from_utf8_lossy(value).trim_end().to_string())
+    Ok(String::from_utf8_lossy(value).to_string())
 }
 
 fn parse_head(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
@@ -205,7 +205,7 @@ fn parse_cntb(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
 fn parse_cnte(store: &mut Store) {
     let is_group = store.current_node()
         .and_then(|id| store.get_node(id))
-        .map(|node| matches!(node.kind, NodeKind::Group(_)))
+        .map(|node| matches!(&node.kind, NodeKind::Group(_)))
         .unwrap_or(false);
     if is_group {
         store.pop_node_context();
@@ -635,5 +635,100 @@ fn parse_geometry_kind(input: &[u8], kind_id: u32) -> IResult<&[u8], GeometryKin
             input,
             nom::error::ErrorKind::Tag,
         ))),
+    }
+}
+
+
+#[cfg(test)]
+mod rvm_format_tests {
+    use super::*;
+    use crate::store::node::NodeKind;
+
+    fn append_string(payload: &mut Vec<u8>, value: &str) {
+        let bytes = value.as_bytes();
+        let words = (bytes.len() + 1 + 3) / 4;
+        payload.extend_from_slice(&(words as u32).to_be_bytes());
+        payload.extend_from_slice(bytes);
+        payload.resize(payload.len() + words * 4 - bytes.len(), 0);
+    }
+
+    fn append_chunk(output: &mut Vec<u8>, tag: &str, payload: &[u8]) {
+        let start = output.len();
+        for ch in tag.chars().take(4) {
+            output.extend_from_slice(&(ch as u32).to_be_bytes());
+        }
+        for _ in tag.len().min(4)..4 {
+            output.extend_from_slice(&0u32.to_be_bytes());
+        }
+        output.extend_from_slice(&0u32.to_be_bytes()); // absolute next-chunk offset
+        output.extend_from_slice(&0u32.to_be_bytes()); // reserved header word
+        output.extend_from_slice(payload);
+        let end = output.len();
+        output[start + 16..start + 20].copy_from_slice(&(end as u32).to_be_bytes());
+    }
+
+    #[test]
+    fn parses_length_prefixed_head_model_and_group_units() {
+        let mut bytes = Vec::new();
+
+        let mut head = Vec::new();
+        head.extend_from_slice(&2u32.to_be_bytes());
+        append_string(&mut head, "AVEVA RVM");
+        append_string(&mut head, "sample note");
+        append_string(&mut head, "2026-12-04");
+        append_string(&mut head, "test user");
+        append_string(&mut head, "UTF-8");
+        append_chunk(&mut bytes, "HEAD", &head);
+
+        let mut model = Vec::new();
+        model.extend_from_slice(&1u32.to_be_bytes());
+        append_string(&mut model, "PROJECT_A");
+        append_string(&mut model, "MODEL_B");
+        append_chunk(&mut bytes, "MODL", &model);
+
+        let mut group = Vec::new();
+        group.extend_from_slice(&1u32.to_be_bytes());
+        append_string(&mut group, "/ROOT");
+        for value in [1000.0f32, 2000.0, 3000.0] {
+            group.extend_from_slice(&value.to_bits().to_be_bytes());
+        }
+        group.extend_from_slice(&7u32.to_be_bytes());
+        append_chunk(&mut bytes, "CNTB", &group);
+        append_chunk(&mut bytes, "CNTE", &1u32.to_be_bytes());
+        append_chunk(&mut bytes, "CNTE", &1u32.to_be_bytes()); // stray root-level CNTE
+        append_chunk(&mut bytes, "END:", &1u32.to_be_bytes());
+
+        let mut store = Store::new();
+        parse_rvm(&bytes, &mut store).expect("synthetic RVM should parse");
+
+        let file_id = store.roots()[0];
+        let file_node = store.get_node(file_id).unwrap();
+        let file = match &file_node.kind {
+            NodeKind::File(file) => file,
+            _ => panic!("first root must be the file node"),
+        };
+        assert_eq!(store.get_string(file.info), "AVEVA RVM");
+        assert_eq!(store.get_string(file.note), "sample note");
+        assert_eq!(store.get_string(file.encoding), "UTF-8");
+
+        let model_id = file_node.first_child.unwrap();
+        let model_node = store.get_node(model_id).unwrap();
+        let model = match &model_node.kind {
+            NodeKind::Model(model) => model,
+            _ => panic!("file child must be the model node"),
+        };
+        assert_eq!(store.get_string(model.project), "PROJECT_A");
+        assert_eq!(store.get_string(model.name), "MODEL_B");
+
+        let group_id = model_node.first_child.unwrap();
+        let group_node = store.get_node(group_id).unwrap();
+        match &group_node.kind {
+            NodeKind::Group(group) => {
+                assert_eq!(store.get_string(group.name), "/ROOT");
+                assert_eq!(group.translation, Vec3::new(1.0, 2.0, 3.0));
+                assert_eq!(group.material, 7);
+            }
+            _ => panic!("model child must be a group node"),
+        }
     }
 }
