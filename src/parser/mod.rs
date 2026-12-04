@@ -2,7 +2,7 @@ pub mod att;
 pub mod common;
 pub mod rvm;
 
-pub use att::parse_att;
+pub use att::{parse_att, parse_att_with_report, AttDiagnostic, AttDiagnosticKind, AttParseReport};
 pub use rvm::parse_rvm;
 
 use thiserror::Error;
