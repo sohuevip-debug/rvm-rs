@@ -360,4 +360,57 @@ mod tests {
             ("SOURCE".to_string(), "test".to_string()),
         ]);
     }
+    #[test]
+    fn reports_unmatched_groups_and_prevents_attribute_misattachment() {
+        let mut store = Store::new();
+        let empty = store.intern_string("");
+        let file = store.new_node(NodeKind::File(FileNode {
+            info: empty, note: empty, date: empty, user: empty, encoding: empty, path: empty,
+        }));
+        store.push_node_context(file);
+        let project = store.intern_string("P");
+        let model_name = store.intern_string("M");
+        let model = store.new_node(NodeKind::Model(ModelNode {
+            project, name: model_name, first_color: None,
+        }));
+        store.push_node_context(model);
+        let hull_name = store.intern_string("Hull");
+        let hull = store.new_node(NodeKind::Group(GroupNode {
+            name: hull_name,
+            translation: glam::Vec3::ZERO,
+            material: 0,
+            transparency: 0,
+            id: -1,
+            bbox_world: crate::math::BBox3::new(),
+            first_geometry: None,
+            attributes: Vec::new(),
+        }));
+        store.pop_node_context();
+        store.pop_node_context();
+
+        let att = concat!(
+            "NEW Hull\n",
+            "CODE:=good&end&\n",
+            "  NEW Missing\n",
+            "    LOST:=must-not-attach&end&\n",
+            "  END\n",
+            "AFTER:=still-good&end&\n",
+            "unexpected record\n",
+        );
+        let report = parse_att_with_report(att, &mut store).expect("ATT diagnostics parse");
+        assert_eq!(report.matched_groups, 1);
+        assert_eq!(report.unmatched_groups, 1);
+        assert_eq!(report.attributes_attached, 2);
+        assert!(report.diagnostics.iter().any(|d| d.kind == AttDiagnosticKind::UnmatchedGroup && d.text == "Missing"));
+        assert!(report.diagnostics.iter().any(|d| d.kind == AttDiagnosticKind::AttributeOutsideGroup));
+        assert!(report.diagnostics.iter().any(|d| d.kind == AttDiagnosticKind::UnrecognizedLine));
+        let attrs = match &store.get_node(hull).unwrap().kind {
+            NodeKind::Group(group) => group.attributes.iter()
+                .map(|a| store.get_string(a.key).to_string())
+                .collect::<Vec<_>>(),
+            _ => panic!("expected group"),
+        };
+        assert_eq!(attrs, vec!["CODE", "AFTER"]);
+    }
+
 }
