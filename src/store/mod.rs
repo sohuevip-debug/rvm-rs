@@ -839,6 +839,7 @@ mod tests {
             color_kind: 3,
             color_index: 17,
             rgb: 0x123456,
+            alpha: 0xff,
         });
         store.apply_rvm_colors();
 
