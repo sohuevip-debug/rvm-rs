@@ -93,7 +93,11 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
                     "INSU" => GeometryType::Insulation,
                     _ => GeometryType::Primitive,
                 };
-                parse_geometry_chunk(chunk.data, store, geo_type, &colors)?;
+                let consumed = parse_geometry_chunk(chunk.data, store, geo_type, &colors)?;
+                store.push_known_chunk_trailing_data(KnownChunkTrailingData {
+                    kind: chunk.kind.clone(), offset: offset + CHUNK_HEADER_SIZE + consumed,
+                    bytes: chunk.data[consumed..].to_vec(),
+                });
             }
             "COLR" => {
                 let (record, consumed) = parse_colr(chunk.data)?;
@@ -353,7 +357,7 @@ fn parse_geometry_chunk(
     store: &mut Store,
     geo_type: GeometryType,
     colors: &HashMap<u32, u32>,
-) -> Result<(), ParseError> {
+) -> Result<usize, ParseError> {
     let mut pos = 0usize;
     let version = read_u32(data, &mut pos)?;
     let kind_id = read_u32(data, &mut pos)?;
@@ -501,7 +505,8 @@ fn parse_geometry_chunk(
         Some(size) => size,
         None => geometry_payload_size(kind_id, remaining)?,
     };
-    if group_version == 4 && data.len().saturating_sub(consumed) == 24 {
+    let has_v4_translation_trailer = group_version == 4 && data.len().saturating_sub(consumed) == 24;
+    if has_v4_translation_trailer {
         let mut trailer_pos = consumed;
         let precise_translation = read_word_swapped_translation(data, &mut trailer_pos)?;
         transform.translation = precise_translation.into();
@@ -522,7 +527,7 @@ fn parse_geometry_chunk(
     if let Some(raw_opacity) = opacity {
         store.set_geometry_opacity(geo_id, raw_opacity);
     }
-    Ok(())
+    Ok(consumed + if has_v4_translation_trailer { 24 } else { 0 })
 }
 
 fn geometry_payload_size(kind_id: u32, remaining: &[u8]) -> Result<usize, ParseError> {
