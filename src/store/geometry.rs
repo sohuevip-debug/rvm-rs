@@ -35,6 +35,13 @@ pub struct Geometry {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColorRecord {
+    pub color_kind: u32,
+    pub color_index: u32,
+    pub rgb: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GeometryType {
     Primitive,
     Obstruction,
