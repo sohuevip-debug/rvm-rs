@@ -119,9 +119,12 @@ fn read_chunk(input: &[u8], offset: usize) -> Result<Chunk<'_>, ParseError> {
         kind.push(ch as char);
     }
 
-    let next_offset = read_u32_at(input, offset + 16)? as usize;
+    let next_offset_raw = read_u32_at(input, offset + 16)?;
     let _reserved = read_u32_at(input, offset + 20)?;
-    if next_offset < header_end || next_offset > input.len() {
+    // RVM stores 32-bit absolute offsets; they wrap at the 4 GiB boundary.
+    let chunk_length = next_offset_raw.wrapping_sub(offset as u32) as usize;
+    let next_offset = offset.checked_add(chunk_length).ok_or(ParseError::UnexpectedEof { offset })?;
+    if chunk_length < CHUNK_HEADER_SIZE || next_offset > input.len() {
         return Err(ParseError::InvalidChunkHeader {
             offset,
             expected: format!("chunk end in {header_end}..={}", input.len()),
@@ -451,7 +454,7 @@ fn parse_geometry_chunk(
     if let Some(geo) = store.get_geometry_mut(geo_id) {
         geo.transform = transform;
         geo.geo_type = geo_type;
-        geo.transparency = if let Some(raw_opacity) = opacity { raw_opacity.min(100) } else { parent_transparency };
+        geo.transparency = parent_transparency;
         geo.color = color;
         geo.color_rgb = color;
         geo.bbox_local = bbox;
@@ -459,6 +462,9 @@ fn parse_geometry_chunk(
     }
     store.set_geometry_version(geo_id, version);
     store.set_geometry_material(geo_id, material);
+    if let Some(raw_opacity) = opacity {
+        store.set_geometry_opacity(geo_id, raw_opacity);
+    }
     Ok(())
 }
 
