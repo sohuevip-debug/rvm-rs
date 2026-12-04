@@ -1405,11 +1405,15 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
         for i in 0..n {
             let from = handles[range.start + i];
             let to = handles[range.start + (i + 1) % n];
-            if from != to && cdt.try_add_constraint(from, to).is_err() {
-                // Do not emit triangles from an unconstrained/partially
-                // constrained triangulation: centroid-only classification
-                // cannot prevent triangles from crossing polygon boundaries.
-                return;
+            if from != to {
+                // Spade returns the constraint edges that were created (or
+                // already existed); an empty result means the segment conflicts
+                // with an existing constraint. Do not emit triangles from a
+                // partially constrained polygon because centroid-only
+                // classification cannot prevent boundary-crossing triangles.
+                if cdt.try_add_constraint(from, to).is_empty() {
+                    return;
+                }
             }
         }
     }
