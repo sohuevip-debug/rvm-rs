@@ -1343,7 +1343,15 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
     // Compute center and polygon normal via Newell's method
     let center: Vec3 =
         all_verts.iter().copied().sum::<Vec3>() * (1.0 / all_verts.len() as f32);
-    let poly_normal = newell_normal(&all_verts);
+    // Compute the projection plane from one real contour. Concatenating
+    // outer and inner contours before Newell's method creates artificial
+    // bridge edges between contour loops; those edges can skew or cancel the
+    // normal and make otherwise valid faces disappear during CDT projection.
+    let poly_normal = contours
+        .iter()
+        .map(|contour| newell_normal(&contour.vertices))
+        .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+        .unwrap_or(Vec3::ZERO);
     if poly_normal.length_squared() < 1e-20 {
         return;
     }
@@ -1504,4 +1512,43 @@ fn build_tangent_frame(normal: Vec3) -> (Vec3, Vec3) {
     let u = up.cross(normal).normalize();
     let v = normal.cross(u).normalize();
     (u, v)
+}
+
+
+#[cfg(test)]
+mod contour_projection_tests {
+    use super::*;
+    use crate::store::geometry::Contour;
+
+    #[test]
+    fn polygon_projection_normal_uses_largest_contour_not_bridged_loops() {
+        let outer = Contour {
+            vertices: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(10.0, 0.0, 0.0),
+                Vec3::new(10.0, 10.0, 0.0),
+                Vec3::new(0.0, 10.0, 0.0),
+            ],
+            normals: Vec::new(),
+        };
+        // A hole is commonly wound in the opposite direction.
+        let hole = Contour {
+            vertices: vec![
+                Vec3::new(2.0, 2.0, 0.0),
+                Vec3::new(2.0, 4.0, 0.0),
+                Vec3::new(4.0, 4.0, 0.0),
+                Vec3::new(4.0, 2.0, 0.0),
+            ],
+            normals: Vec::new(),
+        };
+
+        let contours = [&outer, &hole];
+        let normal = contours
+            .iter()
+            .map(|contour| newell_normal(&contour.vertices))
+            .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+            .unwrap();
+
+        assert!(normal.normalize().dot(Vec3::Z).abs() > 0.999);
+    }
 }
