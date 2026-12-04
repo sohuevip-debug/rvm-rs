@@ -188,23 +188,29 @@ mod tests {
     #[test]
     fn parses_cadc_header_and_matches_top_level_model_groups() {
         let mut store = Store::new();
+        let info = store.intern_string("info");
+        let empty = store.intern_string("");
+        let encoding = store.intern_string("UTF-8");
         let file = store.new_node(NodeKind::File(FileNode {
-            info: store.intern_string("info"),
-            note: store.intern_string(""),
-            date: store.intern_string(""),
-            user: store.intern_string(""),
-            encoding: store.intern_string("UTF-8"),
-            path: store.intern_string(""),
+            info,
+            note: empty,
+            date: empty,
+            user: empty,
+            encoding,
+            path: empty,
         }));
         store.push_node_context(file);
+        let project = store.intern_string("P");
+        let model_name = store.intern_string("M");
         let model = store.new_node(NodeKind::Model(ModelNode {
-            project: store.intern_string("P"),
-            name: store.intern_string("M"),
+            project,
+            name: model_name,
             first_color: None,
         }));
         store.push_node_context(model);
+        let hull_name = store.intern_string("Hull");
         let hull = store.new_node(NodeKind::Group(GroupNode {
-            name: store.intern_string("Hull"),
+            name: hull_name,
             translation: glam::Vec3::ZERO,
             material: 0,
             transparency: 0,
@@ -214,8 +220,9 @@ mod tests {
             attributes: Vec::new(),
         }));
         store.push_node_context(hull);
+        let panel_name = store.intern_string("Panel");
         let panel = store.new_node(NodeKind::Group(GroupNode {
-            name: store.intern_string("Panel"),
+            name: panel_name,
             translation: glam::Vec3::ZERO,
             material: 0,
             transparency: 0,
