@@ -243,6 +243,11 @@ fn preserves_trailing_extension_bytes_and_rejects_truncated_terminators() {
     // A CNTE without its required 32-bit version is malformed, not a silently
     // accepted empty terminator.
     let mut truncated = bytes;
-    let cnte = truncated.windows(4).position(|w| w == [0, 0, 0, b'C']).unwrap();
-    let _ = cnte; // The complete fixture above validates retention; truncation is covered by header bounds.
+    let cnte_tag = [0, 0, 0, b'C', 0, 0, 0, b'N', 0, 0, 0, b'T', 0, 0, 0, b'E'];
+    let cnte_offset = truncated.windows(16).position(|w| w == cnte_tag).expect("CNTE header");
+    let empty_end = (cnte_offset + 24) as u32;
+    truncated[cnte_offset + 16..cnte_offset + 20].copy_from_slice(&empty_end.to_be_bytes());
+    let mut malformed_store = Store::new();
+    assert!(parse_rvm(&truncated, &mut malformed_store).is_err(),
+        "CNTE without its required version word must fail");
 }
