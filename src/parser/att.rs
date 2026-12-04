@@ -41,8 +41,12 @@ pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
                     }
                     // Header Information commonly uses '=' even when the
                     // body uses the configured name_end token (often ':=').
-                    let parsed = parse_attribute_line(trimmed, &name_separator, &value_separator)
-                        .or_else(|_| parse_attribute_line(trimmed, "=", &value_separator))?;
+                    let attribute_separator = if trimmed.contains(&name_separator) {
+                        name_separator.as_str()
+                    } else {
+                        "="
+                    };
+                    let parsed = parse_attribute_line(trimmed, attribute_separator, &value_separator)?;
                     for (key, value) in parsed {
                         store.push_att_header_attribute(key, value);
                     }
