@@ -111,7 +111,8 @@ fn preserves_v4_translations_model_primitives_obstruction_opacity_and_late_color
     // Unknown extension chunks must retain their complete raw bytes and parent context.
     let unknown_offset = writer.bytes.len();
     writer.chunk("XTRA");
-    writer.bytes[writer.bytes.len() - 4..].copy_from_slice(&0xA1B2C3D4u32.to_be_bytes());
+    let reserved_pos = writer.bytes.len() - 4;
+    writer.bytes[reserved_pos..reserved_pos + 4].copy_from_slice(&0xA1B2C3D4u32.to_be_bytes());
     writer.u32(0x11223344);
     writer.u32(0x55667788);
     let unknown_end = writer.bytes.len();
