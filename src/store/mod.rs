@@ -30,6 +30,14 @@ pub struct GroupChunkMetadata {
     pub end_version: Option<u32>,
 }
 
+/// Trailing bytes after the understood fields of a recognized chunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnownChunkTrailingData {
+    pub kind: String,
+    pub offset: usize,
+    pub bytes: Vec<u8>,
+}
+
 /// An unrecognized RVM chunk retained byte-for-byte for downstream inspection or round-tripping.
 #[derive(Debug, Clone)]
 pub struct UnknownChunk {
@@ -55,6 +63,7 @@ pub struct Store {
     color_records: Vec<ColorRecord>,
     att_header_attributes: Vec<(StringId, StringId)>,
     unknown_chunks: Vec<UnknownChunk>,
+    known_chunk_trailing_data: Vec<KnownChunkTrailingData>,
     chunk_headers: Vec<ChunkHeaderRecord>,
     group_chunk_metadata: HashMap<NodeId, GroupChunkMetadata>,
     end_chunk_version: Option<u32>,
@@ -77,6 +86,7 @@ impl Store {
             color_records: Vec::new(),
             att_header_attributes: Vec::new(),
             unknown_chunks: Vec::new(),
+            known_chunk_trailing_data: Vec::new(),
             chunk_headers: Vec::new(),
             group_chunk_metadata: HashMap::new(),
             end_chunk_version: None,
@@ -423,6 +433,17 @@ impl Store {
 
     pub fn end_chunk_version(&self) -> Option<u32> {
         self.end_chunk_version
+    }
+
+    /// Retain unparsed extension bytes in a recognized chunk without discarding them.
+    pub fn push_known_chunk_trailing_data(&mut self, data: KnownChunkTrailingData) {
+        if !data.bytes.is_empty() {
+            self.known_chunk_trailing_data.push(data);
+        }
+    }
+
+    pub fn known_chunk_trailing_data(&self) -> &[KnownChunkTrailingData] {
+        &self.known_chunk_trailing_data
     }
 
     /// Retain a chunk whose tag is not understood by this parser.
