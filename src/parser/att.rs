@@ -75,7 +75,12 @@ pub fn parse_att_with_report(input: &str, store: &mut Store) -> Result<AttParseR
                         "="
                     };
                     let parsed = parse_attribute_line(trimmed, attribute_separator, &value_separator)?;
-                    if parsed.is_empty() && !trimmed.is_empty() {
+                    let malformed_parts: Vec<&str> = trimmed
+                        .split(&value_separator)
+                        .map(str::trim)
+                        .filter(|part| !part.is_empty() && !part.contains(attribute_separator))
+                        .collect();
+                    if !malformed_parts.is_empty() || (parsed.is_empty() && !trimmed.is_empty()) {
                         report.diagnostics.push(AttDiagnostic {
                             line: line_number + 1,
                             kind: AttDiagnosticKind::MalformedAttribute,
@@ -360,6 +365,26 @@ mod tests {
             ("SOURCE".to_string(), "test".to_string()),
         ]);
     }
+    #[test]
+    fn reports_malformed_header_fragments_even_when_valid_attributes_exist() {
+        let mut store = Store::new();
+        let att = concat!(
+            "CADC_Attributes_File v1.0, start_separator: NEW, end_separator: END, name_end:=, sep: &end&\n",
+            "NEW Header Information\n",
+            "VALID=kept&end&BROKEN_FRAGMENT&end&\n",
+            "END\n",
+        );
+
+        let report = parse_att_with_report(att, &mut store).expect("ATT header should parse");
+        assert_eq!(report.diagnostics.len(), 1);
+        assert_eq!(report.diagnostics[0].line, 3);
+        assert_eq!(report.diagnostics[0].kind, AttDiagnosticKind::MalformedAttribute);
+        let attrs: Vec<(String, String)> = store.att_header_attributes().iter()
+            .map(|(key, value)| (store.get_string(*key).to_string(), store.get_string(*value).to_string()))
+            .collect();
+        assert_eq!(attrs, vec![("VALID".to_string(), "kept".to_string())]);
+    }
+
     #[test]
     fn reports_unmatched_groups_and_prevents_attribute_misattachment() {
         let mut store = Store::new();
