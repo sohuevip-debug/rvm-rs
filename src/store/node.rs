@@ -15,6 +15,8 @@ pub enum NodeKind {
 #[derive(Debug, Clone)]
 pub struct Node {
     pub kind: NodeKind,
+    /// First geometry directly owned by this node (including model-level primitives).
+    pub first_geometry: Option<GeometryId>,
     pub next: Option<NodeId>,
     pub first_child: Option<NodeId>,
     pub last_child: Option<NodeId>,
