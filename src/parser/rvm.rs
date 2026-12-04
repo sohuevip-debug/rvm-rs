@@ -447,7 +447,7 @@ fn parse_geometry_chunk(
     if group_version == 4 && data.len().saturating_sub(consumed) == 24 {
         let mut trailer_pos = consumed;
         let precise_translation = read_word_swapped_translation(data, &mut trailer_pos)?;
-        transform.translation = precise_translation;
+        transform.translation = precise_translation.into();
     }
 
     let geo_id = store.new_geometry(parent_id, kind);
