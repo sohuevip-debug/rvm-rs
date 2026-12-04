@@ -13,6 +13,23 @@ pub use strings::{StringId, StringInterner};
 use crate::math::BBox3;
 use std::collections::HashMap;
 
+/// Header metadata retained for every RVM chunk, including recognized chunks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkHeaderRecord {
+    pub kind: String,
+    pub offset: usize,
+    pub reserved: u32,
+    pub parent: Option<NodeId>,
+    pub payload_len: usize,
+}
+
+/// Opaque metadata attached to a CNTB group and its matching CNTE terminator.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GroupChunkMetadata {
+    pub cntb_flags: Option<[u8; 4]>,
+    pub end_version: Option<u32>,
+}
+
 /// An unrecognized RVM chunk retained byte-for-byte for downstream inspection or round-tripping.
 #[derive(Debug, Clone)]
 pub struct UnknownChunk {
@@ -38,6 +55,9 @@ pub struct Store {
     color_records: Vec<ColorRecord>,
     att_header_attributes: Vec<(StringId, StringId)>,
     unknown_chunks: Vec<UnknownChunk>,
+    chunk_headers: Vec<ChunkHeaderRecord>,
+    group_chunk_metadata: HashMap<NodeId, GroupChunkMetadata>,
+    end_chunk_version: Option<u32>,
 }
 
 impl Store {
@@ -57,6 +77,9 @@ impl Store {
             color_records: Vec::new(),
             att_header_attributes: Vec::new(),
             unknown_chunks: Vec::new(),
+            chunk_headers: Vec::new(),
+            group_chunk_metadata: HashMap::new(),
+            end_chunk_version: None,
         }
     }
 
@@ -258,6 +281,9 @@ impl Store {
         if let Some(version) = source_version {
             self.node_versions.insert(new_id, version);
         }
+        if let Some(metadata) = self.group_chunk_metadata.get(&source).copied() {
+            self.group_chunk_metadata.insert(new_id, metadata);
+        }
         self.append_child(parent, new_id);
         new_id
     }
@@ -368,6 +394,35 @@ impl Store {
 
     pub fn color_records(&self) -> &[ColorRecord] {
         &self.color_records
+    }
+
+    /// Record the header of every chunk in source-file order.
+    pub fn push_chunk_header(&mut self, record: ChunkHeaderRecord) {
+        self.chunk_headers.push(record);
+    }
+
+    pub fn chunk_headers(&self) -> &[ChunkHeaderRecord] {
+        &self.chunk_headers
+    }
+
+    pub fn set_group_cntb_flags(&mut self, id: NodeId, flags: [u8; 4]) {
+        self.group_chunk_metadata.entry(id).or_default().cntb_flags = Some(flags);
+    }
+
+    pub fn set_group_end_version(&mut self, id: NodeId, version: u32) {
+        self.group_chunk_metadata.entry(id).or_default().end_version = Some(version);
+    }
+
+    pub fn group_chunk_metadata(&self, id: NodeId) -> Option<GroupChunkMetadata> {
+        self.group_chunk_metadata.get(&id).copied()
+    }
+
+    pub fn set_end_chunk_version(&mut self, version: u32) {
+        self.end_chunk_version = Some(version);
+    }
+
+    pub fn end_chunk_version(&self) -> Option<u32> {
+        self.end_chunk_version
     }
 
     /// Retain a chunk whose tag is not understood by this parser.
