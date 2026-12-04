@@ -325,6 +325,7 @@ fn parse_geometry_chunk(
     let bbox = crate::math::BBox3::from_min_max(bbox_min, bbox_max);
 
     let remaining = &data[pos..];
+    let mut facet_payload_size = None;
     let kind = match kind_id {
         1 if remaining.len() >= 28 => {
             let mut p = 0;
@@ -411,14 +412,18 @@ fn parse_geometry_chunk(
                 end_radius: read_f32(remaining, &mut p)?,
             })
         }
-        11 => GeometryKind::FacetGroup(parse_facet_group(remaining)?),
+        11 => {
+            let (facet_group, consumed) = parse_facet_group(remaining)?;
+            facet_payload_size = Some(consumed);
+            GeometryKind::FacetGroup(facet_group)
+        },
         _ => return Err(ParseError::InvalidGeometryKind { kind: kind_id }),
     };
 
     let mut transform = transform;
     let parent_id = store.current_node().ok_or_else(|| ParseError::InvalidChunkHeader {
         offset: 0,
-        expected: "PRIM/OBST/INSU inside a CNTB group".to_string(),
+        expected: "PRIM/OBST/INSU inside a model or CNTB group".to_string(),
         found: "no current group".to_string(),
     })?;
     let parent_transparency = store.get_node(parent_id).and_then(|node| match &node.kind {
@@ -432,7 +437,10 @@ fn parse_geometry_chunk(
     let color = colors.get(&material).copied().unwrap_or(0x808080);
     // V4 primitive chunks optionally carry a 24-byte word-swapped double translation trailer.
     let group_version = store.node_version(parent_id).unwrap_or(0);
-    let consumed = pos + geometry_payload_size(kind_id, remaining)?;
+    let consumed = pos + match facet_payload_size {
+        Some(size) => size,
+        None => geometry_payload_size(kind_id, remaining)?,
+    };
     if group_version == 4 && data.len().saturating_sub(consumed) == 24 {
         let mut trailer_pos = consumed;
         let precise_translation = read_word_swapped_translation(data, &mut trailer_pos)?;
@@ -466,7 +474,7 @@ fn geometry_payload_size(kind_id: u32, remaining: &[u8]) -> Result<usize, ParseE
     Ok(fixed)
 }
 
-fn parse_facet_group(data: &[u8]) -> Result<FacetGroup, ParseError> {
+fn parse_facet_group(data: &[u8]) -> Result<(FacetGroup, usize), ParseError> {
     let mut pos = 0usize;
     let num_polygons = read_u32(data, &mut pos)? as usize;
     if num_polygons > data.len() / 4 {
@@ -506,5 +514,5 @@ fn parse_facet_group(data: &[u8]) -> Result<FacetGroup, ParseError> {
         polygons.push(Polygon { contours });
     }
 
-    Ok(FacetGroup { polygons })
+    Ok((FacetGroup { polygons }, pos))
 }
