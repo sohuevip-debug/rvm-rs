@@ -355,6 +355,128 @@ fn read_word_swapped_translation(data: &[u8], pos: &mut usize) -> Result<Vec3, P
     ))
 }
 
+/// Standard PDMS material palette, ported from Equinor RvmSharp's PdmsColors.
+/// COLR entries override this palette; this is only the material-ID fallback.
+fn pdms_color_rgb(material: u32) -> Option<u32> {
+    match material {
+        1 => Some(0x000000),
+        2 => Some(0xcc0000),
+        3 => Some(0xed9900),
+        4 => Some(0xcccc00),
+        5 => Some(0x00cc00),
+        6 => Some(0x00eded),
+        7 => Some(0x0000cc),
+        8 => Some(0xdd00dd),
+        9 => Some(0xcc2b2b),
+        10 => Some(0xffffff),
+        11 => Some(0xf97f70),
+        12 => Some(0xbfbfbf),
+        13 => Some(0xa8a8a8),
+        14 => Some(0x8c668c),
+        15 => Some(0xf4f4f4),
+        16 => Some(0x8e236b),
+        17 => Some(0x00ff7f),
+        18 => Some(0xf4ddb2),
+        19 => Some(0xedc933),
+        20 => Some(0x4775ff),
+        21 => Some(0xede8aa),
+        22 => Some(0xed1189),
+        23 => Some(0x238e23),
+        24 => Some(0xffa500),
+        25 => Some(0xedede0),
+        26 => Some(0xed7521),
+        27 => Some(0x4782b5),
+        28 => Some(0xffffff),
+        29 => Some(0x2d2d4f),
+        30 => Some(0x00007f),
+        31 => Some(0xcc919e),
+        32 => Some(0xcc5b44),
+        33 => Some(0x000000),
+        34 => Some(0xcc0000),
+        35 => Some(0xed9900),
+        36 => Some(0xcccc00),
+        37 => Some(0x00cc00),
+        38 => Some(0x00eded),
+        39 => Some(0x0000cc),
+        40 => Some(0xdd00dd),
+        41 => Some(0xcc2b2b),
+        42 => Some(0xffffff),
+        43 => Some(0xf97f70),
+        44 => Some(0xbfbfbf),
+        45 => Some(0xa8a8a8),
+        46 => Some(0x8c668c),
+        47 => Some(0xf4f4f4),
+        48 => Some(0x8e236b),
+        49 => Some(0x00ff7f),
+        50 => Some(0xf4ddb2),
+        51 => Some(0xedc933),
+        52 => Some(0x4775ff),
+        53 => Some(0xede8aa),
+        54 => Some(0xed1189),
+        55 => Some(0x238e23),
+        56 => Some(0xffa500),
+        57 => Some(0xedede0),
+        58 => Some(0xed7521),
+        59 => Some(0x4782b5),
+        60 => Some(0xffffff),
+        61 => Some(0x2d2d4f),
+        62 => Some(0x00007f),
+        63 => Some(0xcc919e),
+        64 => Some(0xcc5b44),
+        206 => Some(0x000000),
+        207 => Some(0xffffff),
+        208 => Some(0xf4f4f4),
+        209 => Some(0xedede0),
+        210 => Some(0xa8a8a8),
+        211 => Some(0xbfbfbf),
+        212 => Some(0x518c8c),
+        213 => Some(0x2d4f4f),
+        214 => Some(0xcc0000),
+        215 => Some(0xff0000),
+        216 => Some(0xcc5b44),
+        217 => Some(0xff6347),
+        218 => Some(0x8c668c),
+        219 => Some(0xed1189),
+        220 => Some(0xcc919e),
+        221 => Some(0xf97f70),
+        222 => Some(0xed9900),
+        223 => Some(0xffa500),
+        224 => Some(0xff7f00),
+        225 => Some(0x8e236b),
+        226 => Some(0xcccc00),
+        227 => Some(0xedc933),
+        228 => Some(0xededd1),
+        229 => Some(0xede8aa),
+        230 => Some(0x99cc33),
+        231 => Some(0x00ff7f),
+        232 => Some(0x00cc00),
+        233 => Some(0x238e23),
+        234 => Some(0x2d4f2d),
+        235 => Some(0x00eded),
+        236 => Some(0x00bfcc),
+        237 => Some(0x75edc6),
+        238 => Some(0x0000cc),
+        239 => Some(0x4775ff),
+        240 => Some(0x00007f),
+        241 => Some(0xafe0e5),
+        242 => Some(0x2d2d4f),
+        243 => Some(0x4782b5),
+        244 => Some(0x330066),
+        245 => Some(0x660099),
+        246 => Some(0xed82ed),
+        247 => Some(0xdd00dd),
+        248 => Some(0xf4f4db),
+        249 => Some(0xf4ddb2),
+        250 => Some(0xdb9370),
+        251 => Some(0xf4a55e),
+        252 => Some(0xcc2b2b),
+        253 => Some(0x9e9e5e),
+        254 => Some(0xed7521),
+        255 => Some(0x8c4414),
+        _ => None,
+    }
+}
+
 fn parse_geometry_chunk(
     data: &[u8],
     store: &mut Store,
@@ -518,7 +640,9 @@ fn parse_geometry_chunk(
         NodeKind::Group(group) => Some(group.material),
         _ => None,
     }).unwrap_or(0);
-    let color = colors.get(&material).copied().unwrap_or(0x808080);
+    let color = colors.get(&material).copied()
+        .or_else(|| pdms_color_rgb(material))
+        .unwrap_or(0x808080);
     // V4 primitive chunks optionally carry a 24-byte word-swapped double translation trailer.
     let group_version = store.node_version(parent_id).unwrap_or(0);
     let consumed = pos + match facet_payload_size {
@@ -655,5 +779,22 @@ mod facet_group_tests {
         let (group, consumed) = parse_facet_group(&[0, 0, 0, 0]).unwrap();
         assert!(group.polygons.is_empty());
         assert_eq!(consumed, 4);
+    }
+}
+
+
+#[cfg(test)]
+mod pdms_color_tests {
+    use super::pdms_color_rgb;
+
+    #[test]
+    fn standard_pdms_material_ids_resolve_to_reference_palette() {
+        assert_eq!(pdms_color_rgb(1), Some(0x000000));
+        assert_eq!(pdms_color_rgb(7), Some(0x0000cc));
+        assert_eq!(pdms_color_rgb(13), Some(0xa8a8a8));
+        assert_eq!(pdms_color_rgb(206), Some(0x000000));
+        assert_eq!(pdms_color_rgb(255), Some(0x8c4414));
+        assert_eq!(pdms_color_rgb(65), None);
+        assert_eq!(pdms_color_rgb(205), None);
     }
 }
