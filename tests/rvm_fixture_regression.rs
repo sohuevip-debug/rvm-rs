@@ -251,3 +251,59 @@ fn preserves_trailing_extension_bytes_and_rejects_truncated_terminators() {
     assert!(parse_rvm(&truncated, &mut malformed_store).is_err(),
         "CNTE without its required version word must fail");
 }
+
+
+#[test]
+fn truncated_known_primitive_reports_eof_instead_of_unknown_kind() {
+    struct Writer { bytes: Vec<u8>, pending: Option<usize> }
+    impl Writer {
+        fn new() -> Self { Self { bytes: Vec::new(), pending: None } }
+        fn u32(&mut self, v: u32) { self.bytes.extend_from_slice(&v.to_be_bytes()); }
+        fn f32(&mut self, v: f32) { self.u32(v.to_bits()); }
+        fn string(&mut self, s: &str) {
+            let n = (s.len() + 3) / 4 * 4;
+            self.u32((n / 4) as u32);
+            self.bytes.extend_from_slice(s.as_bytes());
+            self.bytes.resize(self.bytes.len() + n - s.len(), 0);
+        }
+        fn chunk(&mut self, tag: &str) {
+            if let Some(p) = self.pending.take() {
+                let end = (self.bytes.len() as u32).to_be_bytes();
+                self.bytes[p..p+4].copy_from_slice(&end);
+            }
+            for b in tag.bytes().chain(std::iter::repeat(0).take(4-tag.len())) {
+                self.bytes.extend_from_slice(&[0,0,0,b]);
+            }
+            self.pending = Some(self.bytes.len());
+            self.u32(0); self.u32(0);
+        }
+        fn finish(mut self) -> Vec<u8> {
+            if let Some(p) = self.pending.take() {
+                let end = (self.bytes.len() as u32).to_be_bytes();
+                self.bytes[p..p+4].copy_from_slice(&end);
+            }
+            self.bytes
+        }
+    }
+
+    let mut w = Writer::new();
+    w.chunk("HEAD"); w.u32(1);
+    for _ in 0..4 { w.string(""); }
+    w.chunk("MODL"); w.u32(1); w.string("P"); w.string("M");
+    w.chunk("CNTB"); w.u32(1); w.string("G");
+    for _ in 0..4 { w.f32(0.0); }
+    w.u32(0);
+    w.chunk("PRIM");
+    w.u32(1); // primitive version
+    w.u32(9); // Sphere: valid kind, but radius is deliberately omitted
+    for value in [1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0] {
+        w.f32(value);
+    }
+    for _ in 0..6 { w.f32(0.0); }
+    let bytes = w.finish();
+
+    let mut store = Store::new();
+    let error = parse_rvm(&bytes, &mut store).expect_err("truncated sphere payload must fail");
+    assert!(matches!(error, rvm_rs::parser::ParseError::UnexpectedEof { .. }),
+        "expected UnexpectedEof for a truncated Sphere, got {error:?}");
+}
