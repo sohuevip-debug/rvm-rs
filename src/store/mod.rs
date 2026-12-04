@@ -192,6 +192,7 @@ impl Store {
         let Some(from_head) = from_head else {
             return 0;
         };
+        self.nodes[from_idx].first_geometry = None;
 
         let mut moved = 0usize;
         let mut from_tail = from_head;
@@ -221,6 +222,7 @@ impl Store {
             self.geometries[to_tail.0 as usize].next = Some(from_head);
         } else if let NodeKind::Group(ref mut group) = self.nodes[to_idx].kind {
             group.first_geometry = Some(from_head);
+            self.nodes[to_idx].first_geometry = Some(from_head);
         }
 
         self.geometries[from_tail.0 as usize].next = None;
