@@ -1,7 +1,7 @@
 use crate::parser::ParseError;
 use crate::store::geometry::*;
 use crate::store::node::*;
-use crate::store::Store;
+use crate::store::{Store, UnknownChunk};
 use glam::{Affine3A, Mat3A, Vec3};
 use std::collections::HashMap;
 use std::convert::TryInto;
@@ -13,6 +13,8 @@ struct Chunk<'a> {
     kind: String,
     next_offset: usize,
     data: &'a [u8],
+    reserved: u32,
+    raw_bytes: &'a [u8],
 }
 
 pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
@@ -74,8 +76,14 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
                 store.push_color_record(record);
             }
             "END:" | "END " => break,
-            // Ignore known padding/extension chunks while preserving strict bounds checks.
-            _ => {}
+            // Preserve extension chunks instead of silently discarding data we do not understand.
+            _ => store.push_unknown_chunk(UnknownChunk {
+                kind: chunk.kind.clone(),
+                offset,
+                reserved: chunk.reserved,
+                parent: store.current_node(),
+                raw_bytes: chunk.raw_bytes.to_vec(),
+            }),
         }
 
         if chunk.next_offset <= offset {
@@ -120,7 +128,7 @@ fn read_chunk(input: &[u8], offset: usize) -> Result<Chunk<'_>, ParseError> {
     }
 
     let next_offset_raw = read_u32_at(input, offset + 16)?;
-    let _reserved = read_u32_at(input, offset + 20)?;
+    let reserved = read_u32_at(input, offset + 20)?;
     // RVM stores 32-bit absolute offsets; they wrap at the 4 GiB boundary.
     let chunk_length = next_offset_raw.wrapping_sub(offset as u32) as usize;
     let next_offset = offset.checked_add(chunk_length).ok_or(ParseError::UnexpectedEof { offset })?;
@@ -136,6 +144,8 @@ fn read_chunk(input: &[u8], offset: usize) -> Result<Chunk<'_>, ParseError> {
         kind,
         next_offset,
         data: &input[header_end..next_offset],
+        reserved,
+        raw_bytes: &input[offset..next_offset],
     })
 }
 
