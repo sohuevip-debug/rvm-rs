@@ -1481,8 +1481,8 @@ fn tessellate_complex_polygon(
 
     // 5. Classify each CDT face as inside/outside using ray-casting
     //    on the face centroid against all polygon contours.
-    //    This implements TESS_WINDING_ODD semantics robustly,
-    //    even when some constraint edges fail due to near-degenerate projections.
+    //    This implements TESS_WINDING_ODD semantics after all contour
+    //    constraints have been inserted successfully.
     use std::collections::HashMap;
 
     let num_faces = cdt.num_inner_faces();
@@ -1671,11 +1671,12 @@ mod facetgroup_regression_tests {
     fn polygon_with_hole_preserves_expected_area_and_hole() {
         let outer = contour(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
         let hole = contour(&[(2.0, 2.0), (2.0, 4.0), (4.0, 4.0), (4.0, 2.0)]);
-        let polygon = Polygon { contours: vec![outer, hole] };
-        let mut tri = Triangulation::new();
+        let group = FacetGroup { polygons: vec![Polygon { contours: vec![outer, hole] }] };
+        let (tri, stats) = group.tessellate_with_stats(0.0, 1.0);
 
-        tessellate_polygon(&polygon, &mut tri);
-
+        assert_eq!(stats.polygons_total, 1);
+        assert_eq!(stats.polygons_triangulated, 1);
+        assert_eq!(stats.triangles_emitted, tri.indices.len() / 3);
         assert!(!tri.indices.is_empty(), "polygon must produce triangles");
         assert!(
             (triangle_area_xy(&tri) - 96.0).abs() < 1e-4,
@@ -1699,11 +1700,11 @@ mod facetgroup_regression_tests {
         let mut first = contour(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]);
         first.normals = vec![Vec3::Z]; // deliberately incomplete
         let second = contour(&[(0.5, 0.5), (0.5, 1.0), (1.0, 1.0), (1.0, 0.5)]);
-        let polygon = Polygon { contours: vec![first, second] };
-        let mut tri = Triangulation::new();
+        let group = FacetGroup { polygons: vec![Polygon { contours: vec![first, second] }] };
+        let (tri, stats) = group.tessellate_with_stats(0.0, 1.0);
 
-        tessellate_polygon(&polygon, &mut tri);
-
+        assert_eq!(stats.polygons_total, 1);
+        assert_eq!(stats.polygons_triangulated, 1);
         assert!(!tri.indices.is_empty());
         assert_eq!(tri.vertices.len(), tri.normals.len());
     }
