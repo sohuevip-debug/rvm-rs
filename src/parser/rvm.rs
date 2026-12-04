@@ -18,6 +18,9 @@ struct Chunk<'a> {
 }
 
 pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
+    // Colors are scoped to the RVM currently being appended. Capture the first
+    // geometry so a later file cannot recolor geometry from an earlier file.
+    let geometry_start = store.geometry_count();
     let mut offset = 0usize;
     let mut colors = HashMap::<u32, u32>::new();
 
@@ -140,7 +143,7 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
     while store.current_node().is_some() {
         store.pop_node_context();
     }
-    store.apply_rvm_colors();
+    store.apply_rvm_colors_for_range(geometry_start, &colors);
     Ok(())
 }
 
