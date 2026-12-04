@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Preserve File, Model, Group, and Primitive RVM version numbers in the Store metadata.
+- Read version-4 CNTB and PRIM word-swapped double-precision translations.
+- Read OBST/INSU opacity from the 32-bit field immediately after primitive kind and preserve its raw value.
+- Preserve COLR ColorKind and RGB records, then apply colors after the full file has been parsed.
+- Retain model-level PRIM geometry in the scene graph and include it in visitor traversal.
+- Resolve top-level ATT groups below the Model node rather than searching File roots.
+- Handle RVM 32-bit absolute chunk offsets wrapping at the 4 GiB boundary.
+- Preserve the RVM Sphere radius value instead of halving it.
 - Parse HEAD and MODL metadata using RVM length-prefixed strings and preserve project/model-name order.
 - Convert CNTB group reference-point translations from millimetres to metres.
 - Inherit group transparency and read versioned transparency fields for groups and OBST/INSU primitives.
