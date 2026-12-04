@@ -24,6 +24,7 @@ pub struct Store {
     node_versions: HashMap<NodeId, u32>,
     geometry_versions: HashMap<GeometryId, u32>,
     geometry_materials: HashMap<GeometryId, u32>,
+    geometry_opacities: HashMap<GeometryId, u32>,
     color_records: Vec<ColorRecord>,
 }
 
@@ -40,6 +41,7 @@ impl Store {
             node_versions: HashMap::new(),
             geometry_versions: HashMap::new(),
             geometry_materials: HashMap::new(),
+            geometry_opacities: HashMap::new(),
             color_records: Vec::new(),
         }
     }
@@ -316,6 +318,14 @@ impl Store {
 
     pub fn geometry_material(&self, id: GeometryId) -> Option<u32> {
         self.geometry_materials.get(&id).copied()
+    }
+
+    pub fn set_geometry_opacity(&mut self, id: GeometryId, raw_opacity: u32) {
+        self.geometry_opacities.insert(id, raw_opacity);
+    }
+
+    pub fn geometry_opacity(&self, id: GeometryId) -> Option<u32> {
+        self.geometry_opacities.get(&id).copied()
     }
 
     pub fn push_color_record(&mut self, record: ColorRecord) {
