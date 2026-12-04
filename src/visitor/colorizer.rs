@@ -12,6 +12,7 @@ struct ColorState {
 pub struct Colorizer {
     color_name_by_material: HashMap<u32, StringId>,
     color_by_name: HashMap<String, u32>,
+    rvm_color_by_material: HashMap<u32, u32>,
     color_attribute_raw: Option<String>,
     color_attribute: Option<StringId>,
     default_name: Option<StringId>,
@@ -27,6 +28,7 @@ impl Colorizer {
         Self {
             color_name_by_material: HashMap::new(),
             color_by_name: HashMap::new(),
+            rvm_color_by_material: HashMap::new(),
             color_attribute_raw: color_attribute.map(str::to_string),
             color_attribute: None,
             default_name: None,
@@ -46,6 +48,9 @@ impl Colorizer {
     }
 
     fn init_color_palette(&mut self, store: &mut Store) {
+        self.rvm_color_by_material = store.color_records().iter()
+            .map(|record| (record.color_index, record.rgb))
+            .collect();
         const MATERIAL_COLOR_NAMES: &[(u32, &str)] = &[
             (1, "Black"),
             (2, "Red"),
@@ -321,6 +326,9 @@ impl Visitor for Colorizer {
             }
         }
 
+        if let Some(rgb) = self.rvm_color_by_material.get(&group.material).copied() {
+            state.color_rgb = rgb;
+        }
         self.apply_attribute_override(&group.attributes, store, &mut state);
         self.stack.push(state);
     }
