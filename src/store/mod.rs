@@ -6,11 +6,12 @@ pub mod strings;
 
 pub use arena::Arena;
 pub use connection::{interfaces_match, Connection, ConnectionFlags, Interface, InterfaceKind};
-pub use geometry::{Geometry, GeometryId, GeometryKind, GeometryType};
+pub use geometry::{ColorRecord, Geometry, GeometryId, GeometryKind, GeometryType};
 pub use node::{Attribute, FileNode, GroupNode, ModelNode, Node, NodeId, NodeKind};
 pub use strings::{StringId, StringInterner};
 
 use crate::math::BBox3;
+use std::collections::HashMap;
 
 pub struct Store {
     nodes: Vec<Node>,
@@ -20,6 +21,10 @@ pub struct Store {
     node_count: usize,
     geometry_count: usize,
     current_node_stack: Vec<NodeId>,
+    node_versions: HashMap<NodeId, u32>,
+    geometry_versions: HashMap<GeometryId, u32>,
+    geometry_materials: HashMap<GeometryId, u32>,
+    color_records: Vec<ColorRecord>,
 }
 
 impl Store {
@@ -32,6 +37,10 @@ impl Store {
             node_count: 0,
             geometry_count: 0,
             current_node_stack: Vec::new(),
+            node_versions: HashMap::new(),
+            geometry_versions: HashMap::new(),
+            geometry_materials: HashMap::new(),
+            color_records: Vec::new(),
         }
     }
 
@@ -285,6 +294,55 @@ impl Store {
         self.geometries.get_mut(id.0 as usize)
     }
 
+    pub fn set_node_version(&mut self, id: NodeId, version: u32) {
+        self.node_versions.insert(id, version);
+    }
+
+    pub fn node_version(&self, id: NodeId) -> Option<u32> {
+        self.node_versions.get(&id).copied()
+    }
+
+    pub fn set_geometry_version(&mut self, id: GeometryId, version: u32) {
+        self.geometry_versions.insert(id, version);
+    }
+
+    pub fn geometry_version(&self, id: GeometryId) -> Option<u32> {
+        self.geometry_versions.get(&id).copied()
+    }
+
+    pub fn set_geometry_material(&mut self, id: GeometryId, material: u32) {
+        self.geometry_materials.insert(id, material);
+    }
+
+    pub fn geometry_material(&self, id: GeometryId) -> Option<u32> {
+        self.geometry_materials.get(&id).copied()
+    }
+
+    pub fn push_color_record(&mut self, record: ColorRecord) {
+        self.color_records.push(record);
+    }
+
+    pub fn color_records(&self) -> &[ColorRecord] {
+        &self.color_records
+    }
+
+    pub fn apply_rvm_colors(&mut self) {
+        let colors: HashMap<u32, u32> = self.color_records.iter()
+            .map(|record| (record.color_index, record.rgb))
+            .collect();
+        for index in 0..self.geometries.len() {
+            let id = GeometryId(index as u32);
+            if let Some(material) = self.geometry_materials.get(&id) {
+                if let Some(rgb) = colors.get(material).copied() {
+                    if let Some(geometry) = self.geometries.get_mut(index) {
+                        geometry.color = rgb;
+                        geometry.color_rgb = rgb;
+                    }
+                }
+            }
+        }
+    }
+
     pub fn find_root_group(&self, name: &str) -> Option<NodeId> {
         for &root_id in &self.roots {
             if let Some(node) = self.get_node(root_id) {
@@ -341,11 +399,22 @@ impl Store {
         }
         self.geometries[geometry_idx].next = None;
 
-        if let NodeKind::Group(ref mut group) = self.nodes[parent_idx].kind {
-            if group.first_geometry.is_none() {
+        let is_group = matches!(self.nodes[parent_idx].kind, NodeKind::Group(_));
+        let first = if is_group {
+            match &self.nodes[parent_idx].kind {
+                NodeKind::Group(group) => group.first_geometry,
+                _ => None,
+            }
+        } else {
+            self.nodes[parent_idx].first_geometry
+        };
+        if first.is_none() {
+            self.nodes[parent_idx].first_geometry = Some(geometry);
+            if let NodeKind::Group(ref mut group) = self.nodes[parent_idx].kind {
                 group.first_geometry = Some(geometry);
-            } else {
-                let mut tail = group.first_geometry;
+            }
+        } else {
+            let mut tail = first;
                 while let Some(tail_id) = tail {
                     let next = self.geometries[tail_id.0 as usize].next;
                     if next.is_none() {
@@ -363,6 +432,7 @@ impl Store {
         self.node_count += 1;
         self.nodes.push(Node {
             kind,
+            first_geometry: None,
             next: None,
             first_child: None,
             last_child: None,
