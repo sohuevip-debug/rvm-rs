@@ -562,25 +562,27 @@ fn geometry_payload_size(kind_id: u32, remaining: &[u8]) -> Result<usize, ParseE
 fn parse_facet_group(data: &[u8]) -> Result<(FacetGroup, usize), ParseError> {
     let mut pos = 0usize;
     let num_polygons = read_u32(data, &mut pos)? as usize;
-    if num_polygons > data.len() / 4 {
+    if num_polygons > data.len().saturating_sub(pos) / 4 {
         return Err(ParseError::UnexpectedEof { offset: pos });
     }
-    let mut polygons = Vec::with_capacity(num_polygons);
+    // Counts come from untrusted input. Grow vectors as records are actually
+    // decoded instead of reserving count-sized buffers up front.
+    let mut polygons = Vec::new();
 
     for _ in 0..num_polygons {
         let num_contours = read_u32(data, &mut pos)? as usize;
         if num_contours > data.len().saturating_sub(pos) / 4 {
             return Err(ParseError::UnexpectedEof { offset: pos });
         }
-        let mut contours = Vec::with_capacity(num_contours);
+        let mut contours = Vec::new();
 
         for _ in 0..num_contours {
             let vertex_count = read_u32(data, &mut pos)? as usize;
             if vertex_count > data.len().saturating_sub(pos) / 24 {
                 return Err(ParseError::UnexpectedEof { offset: pos });
             }
-            let mut vertices = Vec::with_capacity(vertex_count);
-            let mut normals = Vec::with_capacity(vertex_count);
+            let mut vertices = Vec::new();
+            let mut normals = Vec::new();
 
             for _ in 0..vertex_count {
                 vertices.push(Vec3::new(
@@ -600,4 +602,55 @@ fn parse_facet_group(data: &[u8]) -> Result<(FacetGroup, usize), ParseError> {
     }
 
     Ok((FacetGroup { polygons }, pos))
+}
+
+
+#[cfg(test)]
+mod facet_group_tests {
+    use super::*;
+
+    #[test]
+    fn facet_group_rejects_impossible_counts_before_allocating() {
+        let data = u32::MAX.to_be_bytes();
+        assert!(matches!(
+            parse_facet_group(&data),
+            Err(ParseError::UnexpectedEof { .. })
+        ));
+    }
+
+    #[test]
+    fn facet_group_reports_truncated_polygon_contour_and_vertex_records() {
+        // One polygon, but its contour-count word is absent.
+        let polygon_missing_contour_count = [0, 0, 0, 1];
+        assert!(matches!(
+            parse_facet_group(&polygon_missing_contour_count),
+            Err(ParseError::UnexpectedEof { .. })
+        ));
+
+        // One polygon with one contour, but no vertex-count word.
+        let contour_missing_vertex_count = [0, 0, 0, 1, 0, 0, 0, 1];
+        assert!(matches!(
+            parse_facet_group(&contour_missing_vertex_count),
+            Err(ParseError::UnexpectedEof { .. })
+        ));
+
+        // One vertex requires six f32 values (position + normal).
+        let vertex_missing_coordinates = [
+            0, 0, 0, 1, // polygon count
+            0, 0, 0, 1, // contour count
+            0, 0, 0, 1, // vertex count
+            0, 0, 0, 0, // only one f32 instead of six
+        ];
+        assert!(matches!(
+            parse_facet_group(&vertex_missing_coordinates),
+            Err(ParseError::UnexpectedEof { .. })
+        ));
+    }
+
+    #[test]
+    fn facet_group_accepts_empty_group() {
+        let (group, consumed) = parse_facet_group(&[0, 0, 0, 0]).unwrap();
+        assert!(group.polygons.is_empty());
+        assert_eq!(consumed, 4);
+    }
 }
