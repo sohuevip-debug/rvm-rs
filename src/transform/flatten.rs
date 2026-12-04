@@ -53,43 +53,40 @@ pub fn flatten_keep_from_file(
 fn mark_groups(source: &Store, selected_tag_index: &HashMap<String, i32>) -> HashMap<NodeId, i32> {
     let mut marks = HashMap::new();
 
+    // Walk from every store root instead of assuming a fixed File -> Model -> Group
+    // depth. Some producers and synthetic stores place groups at different levels.
     for root in source.roots() {
-        let models = collect_children(source, *root);
-        for model in models {
-            let groups = collect_children(source, model);
-            for group in groups {
-                mark_group_recursive(source, group, -1, selected_tag_index, &mut marks);
-            }
-        }
+        mark_node_recursive(source, *root, -1, selected_tag_index, &mut marks);
     }
 
     marks
 }
 
-fn mark_group_recursive(
+fn mark_node_recursive(
     source: &Store,
-    group_id: NodeId,
+    node_id: NodeId,
     inherited_id: i32,
     selected_tag_index: &HashMap<String, i32>,
     marks: &mut HashMap<NodeId, i32>,
 ) {
-    let Some(node) = source.get_node(group_id) else {
-        return;
-    };
-    let NodeKind::Group(group) = &node.kind else {
+    let Some(node) = source.get_node(node_id) else {
         return;
     };
 
-    let name = source.get_string(group.name);
-    let current_id = selected_tag_index
-        .get(name)
-        .copied()
-        .unwrap_or(inherited_id);
-    marks.insert(group_id, current_id);
+    let current_id = if let NodeKind::Group(group) = &node.kind {
+        let name = source.get_string(group.name);
+        let mark = selected_tag_index
+            .get(name)
+            .copied()
+            .unwrap_or(inherited_id);
+        marks.insert(node_id, mark);
+        mark
+    } else {
+        inherited_id
+    };
 
-    let children = collect_children(source, group_id);
-    for child in children {
-        mark_group_recursive(source, child, current_id, selected_tag_index, marks);
+    for child in collect_children(source, node_id) {
+        mark_node_recursive(source, child, current_id, selected_tag_index, marks);
     }
 }
 
