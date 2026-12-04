@@ -4,16 +4,46 @@ use crate::store::strings::StringId;
 use crate::store::Store;
 use std::collections::HashSet;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttDiagnosticKind {
+    UnmatchedGroup,
+    MalformedAttribute,
+    AttributeOutsideGroup,
+    UnrecognizedLine,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttDiagnostic {
+    pub line: usize,
+    pub kind: AttDiagnosticKind,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AttParseReport {
+    pub matched_groups: usize,
+    pub unmatched_groups: usize,
+    pub attributes_attached: usize,
+    pub diagnostics: Vec<AttDiagnostic>,
+}
+
+/// Backwards-compatible ATT entry point. Use parse_att_with_report when callers
+/// need to inspect skipped or unmatched records.
 pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
-    let mut lines = input.lines().peekable();
+    parse_att_with_report(input, store).map(|_| ())
+}
+
+pub fn parse_att_with_report(input: &str, store: &mut Store) -> Result<AttParseReport, ParseError> {
+    let mut report = AttParseReport::default();
+    let mut lines = input.lines().enumerate().peekable();
     let mut start_separator = "NEW".to_string();
     let mut end_separator = "END".to_string();
     let mut name_separator = ":=".to_string();
     let mut value_separator = "&end&".to_string();
 
-    if let Some(first) = lines.peek().copied() {
+    if let Some((_, first)) = lines.peek().copied() {
         if first.trim_start_matches('\u{feff}').starts_with("CADC_Attributes_File") {
-            let header = lines.next().unwrap_or_default();
+            let (_, header) = lines.next().unwrap_or((0, ""));
             for field in header.split(',').skip(1) {
                 let field = field.trim();
                 if let Some((key, value)) = field.split_once(':') {
@@ -32,21 +62,26 @@ pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
             }
 
             let header_marker = format!("{start_separator} Header Information");
-            if lines.peek().is_some_and(|line| line.trim().starts_with(&header_marker)) {
+            if lines.peek().is_some_and(|(_, line)| line.trim().starts_with(&header_marker)) {
                 lines.next();
-                for line in lines.by_ref() {
+                for (line_number, line) in lines.by_ref() {
                     let trimmed = line.trim();
                     if trimmed == end_separator || trimmed.ends_with(&end_separator) {
                         break;
                     }
-                    // Header Information commonly uses '=' even when the
-                    // body uses the configured name_end token (often ':=').
                     let attribute_separator = if trimmed.contains(&name_separator) {
                         name_separator.as_str()
                     } else {
                         "="
                     };
                     let parsed = parse_attribute_line(trimmed, attribute_separator, &value_separator)?;
+                    if parsed.is_empty() && !trimmed.is_empty() {
+                        report.diagnostics.push(AttDiagnostic {
+                            line: line_number + 1,
+                            kind: AttDiagnosticKind::MalformedAttribute,
+                            text: trimmed.to_string(),
+                        });
+                    }
                     for (key, value) in parsed {
                         store.push_att_header_attribute(key, value);
                     }
@@ -55,10 +90,12 @@ pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
         }
     }
 
-    let mut node_stack: Vec<(usize, NodeId)> = Vec::new();
+    // None is an explicit unmatched-group barrier. Attributes and descendants
+    // beneath it cannot accidentally attach to the nearest matched ancestor.
+    let mut node_stack: Vec<(usize, Option<NodeId>)> = Vec::new();
     let mut used_nodes: HashSet<NodeId> = HashSet::new();
 
-    for line in lines {
+    for (line_number, line) in lines {
         if line.trim().is_empty() {
             continue;
         }
@@ -75,35 +112,72 @@ pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
                 node_stack.pop();
             }
 
-            let target = if let Some(&(_, parent_id)) = node_stack.last() {
-                find_child_group_by_name(store, parent_id, name, &used_nodes)
+            let blocked_by_unmatched_parent = node_stack.last().is_some_and(|(_, id)| id.is_none());
+            let target = if blocked_by_unmatched_parent {
+                None
+            } else if let Some((_, Some(parent_id))) = node_stack.last() {
+                find_child_group_by_name(store, *parent_id, name, &used_nodes)
             } else {
                 find_root_group_by_name(store, name, &used_nodes)
             };
 
             if let Some(node_id) = target {
                 used_nodes.insert(node_id);
-                node_stack.push((indent, node_id));
+                report.matched_groups += 1;
+                node_stack.push((indent, Some(node_id)));
+            } else {
+                report.unmatched_groups += 1;
+                report.diagnostics.push(AttDiagnostic {
+                    line: line_number + 1,
+                    kind: AttDiagnosticKind::UnmatchedGroup,
+                    text: name.to_string(),
+                });
+                node_stack.push((indent, None));
             }
         } else if trimmed == end_separator {
             node_stack.pop();
         } else if trimmed.contains(&name_separator) {
             let attributes = parse_attribute_line(trimmed, &name_separator, &value_separator)?;
-            if let Some(&(_, node_id)) = node_stack.last() {
+            let malformed_parts: Vec<&str> = trimmed.split(&value_separator)
+                .map(str::trim)
+                .filter(|part| !part.is_empty() && !part.contains(&name_separator))
+                .collect();
+            if !malformed_parts.is_empty() || attributes.is_empty() {
+                report.diagnostics.push(AttDiagnostic {
+                    line: line_number + 1,
+                    kind: AttDiagnosticKind::MalformedAttribute,
+                    text: trimmed.to_string(),
+                });
+            }
+
+            if let Some(Some(node_id)) = node_stack.last().map(|(_, id)| id) {
                 let interned_attrs: Vec<(StringId, StringId)> = attributes
                     .iter()
                     .map(|(key, value)| (store.intern_string(key), store.intern_string(value)))
                     .collect();
-                if let Some(node) = store.get_node_mut(node_id) {
+                if let Some(node) = store.get_node_mut(*node_id) {
                     if let NodeKind::Group(ref mut group) = node.kind {
                         group.attributes.extend(interned_attrs.into_iter().map(|(key, value)| Attribute { key, value }));
+                        report.attributes_attached += attributes.len();
                     }
                 }
+            } else {
+                report.diagnostics.push(AttDiagnostic {
+                    line: line_number + 1,
+                    kind: AttDiagnosticKind::AttributeOutsideGroup,
+                    text: trimmed.to_string(),
+                });
             }
+        } else {
+            report.diagnostics.push(AttDiagnostic {
+                line: line_number + 1,
+                kind: AttDiagnosticKind::UnrecognizedLine,
+                text: trimmed.to_string(),
+            });
         }
     }
 
-    Ok(())
+    Ok(report)
 }
 
 fn count_indentation(line: &str) -> usize {
