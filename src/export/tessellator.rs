@@ -1205,17 +1205,70 @@ impl Tessellate for Line {
     }
 }
 
+/// Summary of FacetGroup polygon tessellation. Rejected polygons are counted
+/// by failure stage so callers can diagnose missing facets without logging noise.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FacetGroupTessellationStats {
+    pub polygons_total: usize,
+    pub polygons_triangulated: usize,
+    pub polygons_invalid: usize,
+    pub polygons_degenerate: usize,
+    pub polygons_vertex_insert_failed: usize,
+    pub polygons_constraint_conflict: usize,
+    pub polygons_without_faces: usize,
+    pub triangles_emitted: usize,
+}
+
 impl Tessellate for FacetGroup {
-    fn tessellate(&self, _tolerance: f32, _scale: f32) -> Triangulation {
+    fn tessellate(&self, tolerance: f32, scale: f32) -> Triangulation {
+        self.tessellate_with_stats(tolerance, scale).0
+    }
+}
+
+impl FacetGroup {
+    /// Tessellate this facet group and return per-polygon diagnostics.
+    pub fn tessellate_with_stats(
+        &self,
+        _tolerance: f32,
+        _scale: f32,
+    ) -> (Triangulation, FacetGroupTessellationStats) {
         let mut tri = Triangulation::new();
+        let mut stats = FacetGroupTessellationStats {
+            polygons_total: self.polygons.len(),
+            ..Default::default()
+        };
 
         for polygon in &self.polygons {
-            tessellate_polygon(polygon, &mut tri);
+            match tessellate_polygon(polygon, &mut tri) {
+                PolygonTessellationOutcome::Triangulated(count) => {
+                    stats.polygons_triangulated += 1;
+                    stats.triangles_emitted += count;
+                }
+                PolygonTessellationOutcome::Invalid => stats.polygons_invalid += 1,
+                PolygonTessellationOutcome::Degenerate => stats.polygons_degenerate += 1,
+                PolygonTessellationOutcome::VertexInsertFailed => {
+                    stats.polygons_vertex_insert_failed += 1;
+                }
+                PolygonTessellationOutcome::ConstraintConflict => {
+                    stats.polygons_constraint_conflict += 1;
+                }
+                PolygonTessellationOutcome::NoFaces => stats.polygons_without_faces += 1,
+            }
         }
 
         tri.error = 0.0;
-        tri
+        (tri, stats)
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PolygonTessellationOutcome {
+    Triangulated(usize),
+    Invalid,
+    Degenerate,
+    VertexInsertFailed,
+    ConstraintConflict,
+    NoFaces,
 }
 
 /// Tessellate a single polygon (with possibly multiple contours) into the output Triangulation.
@@ -1223,7 +1276,11 @@ impl Tessellate for FacetGroup {
 ///   - 1 contour, 3 verts → direct triangle
 ///   - 1 contour, 4 verts → quad split along best diagonal
 ///   - otherwise → spade CDT with inside/outside flood-fill
-fn tessellate_polygon(polygon: &Polygon, tri: &mut Triangulation) {
+fn tessellate_polygon(
+    polygon: &Polygon,
+    tri: &mut Triangulation,
+) -> PolygonTessellationOutcome {
+    let triangles_before = tri.indices.len() / 3;
     // Skip degenerate contours / validate finite vertex data
     let valid_contours: Vec<&Contour> = polygon
         .contours
@@ -1237,12 +1294,12 @@ fn tessellate_polygon(polygon: &Polygon, tri: &mut Triangulation) {
         .collect();
 
     if valid_contours.is_empty() {
-        return;
+        return PolygonTessellationOutcome::Invalid;
     }
 
     let total_verts: usize = valid_contours.iter().map(|c| c.vertices.len()).sum();
     if total_verts < 3 {
-        return;
+        return PolygonTessellationOutcome::Degenerate;
     }
 
     // Fast-paths for simple single-contour cases (matching C++)
@@ -1250,15 +1307,15 @@ fn tessellate_polygon(polygon: &Polygon, tri: &mut Triangulation) {
         let cont = valid_contours[0];
         if cont.vertices.len() == 3 {
             tessellate_triangle(cont, tri);
-            return;
+            return PolygonTessellationOutcome::Triangulated(tri.indices.len() / 3 - triangles_before);
         }
         if cont.vertices.len() == 4 {
             tessellate_quad(cont, tri);
-            return;
+            return PolygonTessellationOutcome::Triangulated(tri.indices.len() / 3 - triangles_before);
         }
     }
 
-    tessellate_complex_polygon(&valid_contours, tri);
+    tessellate_complex_polygon(&valid_contours, tri, triangles_before)
 }
 
 fn normal_for_vertex(cont: &Contour, idx: usize, fallback: Vec3) -> Vec3 {
@@ -1320,7 +1377,11 @@ fn tessellate_quad(cont: &Contour, tri: &mut Triangulation) {
 /// Projects 3D contours to a 2D plane, runs CDT with constraint edges along contour
 /// boundaries, then uses flood-fill from the convex hull exterior to determine
 /// inside/outside faces (WINDING_ODD semantics, matching libtess2).
-fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
+fn tessellate_complex_polygon(
+    contours: &[&Contour],
+    tri: &mut Triangulation,
+    triangles_before: usize,
+) -> PolygonTessellationOutcome {
     use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation as SpadeTriangulation};
 
     // 1. Collect all vertices and compute a robust polygon normal for 2D projection
@@ -1343,7 +1404,7 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
     }
 
     if all_verts.len() < 3 {
-        return;
+        return PolygonTessellationOutcome::Degenerate;
     }
 
     // Compute center and polygon normal via Newell's method
@@ -1359,7 +1420,7 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
         .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
         .unwrap_or(Vec3::ZERO);
     if poly_normal.length_squared() < 1e-20 {
-        return;
+        return PolygonTessellationOutcome::Degenerate;
     }
     let poly_normal = poly_normal.normalize();
 
@@ -1390,7 +1451,7 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
                     handles.push(h);
                 } else {
                     // fallback — should not happen
-                    return;
+                    return PolygonTessellationOutcome::VertexInsertFailed;
                 }
             }
         }
@@ -1412,7 +1473,7 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
                 // partially constrained polygon because centroid-only
                 // classification cannot prevent boundary-crossing triangles.
                 if cdt.try_add_constraint(from, to).is_empty() {
-                    return;
+                    return PolygonTessellationOutcome::ConstraintConflict;
                 }
             }
         }
@@ -1426,7 +1487,7 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
 
     let num_faces = cdt.num_inner_faces();
     if num_faces == 0 {
-        return;
+        return PolygonTessellationOutcome::NoFaces;
     }
 
     let inner_faces: Vec<_> = cdt.inner_faces().collect();
@@ -1478,6 +1539,13 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
             let i2 = handle_to_out[&verts[2].fix()];
             tri.add_triangle(i0, i1, i2);
         }
+    }
+
+    let emitted = tri.indices.len() / 3 - triangles_before;
+    if emitted == 0 {
+        PolygonTessellationOutcome::NoFaces
+    } else {
+        PolygonTessellationOutcome::Triangulated(emitted)
     }
 }
 
