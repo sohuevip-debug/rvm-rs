@@ -35,8 +35,16 @@ pub fn parse_att(input: &str, store: &mut Store) -> Result<(), ParseError> {
             if lines.peek().is_some_and(|line| line.trim().starts_with(&header_marker)) {
                 lines.next();
                 for line in lines.by_ref() {
-                    if line.trim_end().ends_with(&end_separator) {
+                    let trimmed = line.trim();
+                    if trimmed == end_separator || trimmed.ends_with(&end_separator) {
                         break;
+                    }
+                    // Header Information commonly uses '=' even when the
+                    // body uses the configured name_end token (often ':=').
+                    let parsed = parse_attribute_line(trimmed, &name_separator, &value_separator)
+                        .or_else(|_| parse_attribute_line(trimmed, "=", &value_separator))?;
+                    for (key, value) in parsed {
+                        store.push_att_header_attribute(key, value);
                     }
                 }
             }
@@ -265,6 +273,13 @@ mod tests {
         ]);
         assert_eq!(group_attributes(panel, &store), vec![
             ("MATERIAL".to_string(), "Steel".to_string()),
+        ]);
+        let header_attributes: Vec<(String, String)> = store.att_header_attributes().iter()
+            .map(|(key, value)| (store.get_string(*key).to_string(), store.get_string(*value).to_string()))
+            .collect();
+        assert_eq!(header_attributes, vec![
+            ("FORMAT_VERSION".to_string(), "1".to_string()),
+            ("SOURCE".to_string(), "test".to_string()),
         ]);
     }
 }
