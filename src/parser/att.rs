@@ -82,19 +82,32 @@ fn count_indentation(line: &str) -> usize {
 }
 
 fn find_root_group_by_name(store: &Store, name: &str, used: &HashSet<NodeId>) -> Option<NodeId> {
-    store.roots().iter().copied().find(|id| {
-        !used.contains(id)
-            && store
-                .get_node(*id)
-                .and_then(|node| {
-                    if let NodeKind::Group(group) = &node.kind {
-                        Some(store.get_string(group.name) == name)
+    for root_id in store.roots().iter().copied() {
+        let Some(root) = store.get_node(root_id) else { continue };
+        let mut child = root.first_child;
+        while let Some(model_id) = child {
+            let Some(model) = store.get_node(model_id) else { break };
+            let mut group_id = model.first_child;
+            while let Some(id) = group_id {
+                if !used.contains(&id) {
+                    if let Some(node) = store.get_node(id) {
+                        if let NodeKind::Group(group) = &node.kind {
+                            if store.get_string(group.name) == name {
+                                return Some(id);
+                            }
+                        }
+                        group_id = node.next;
                     } else {
-                        None
+                        break;
                     }
-                })
-                .unwrap_or(false)
-    })
+                } else {
+                    group_id = store.get_node(id).and_then(|node| node.next);
+                }
+            }
+            child = model.next;
+        }
+    }
+    None
 }
 
 fn find_child_group_by_name(
