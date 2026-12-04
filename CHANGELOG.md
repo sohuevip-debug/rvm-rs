@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Parse HEAD and MODL metadata using RVM length-prefixed strings and preserve project/model-name order.
+- Convert CNTB group reference-point translations from millimetres to metres.
+- Inherit group transparency and read versioned transparency fields for groups and OBST/INSU primitives.
+- Ignore stray root-level CNTE chunks and recognize the END: terminator used by AVEVA RVM files.
+- Validate chunk boundaries and facet-group counts before reading geometry payloads.
+
+### Tests
+- Add a synthetic RVM regression test covering HEAD, MODL, CNTB, unit conversion, and extra root-level CNTE handling.
+
 ### Added
 - Complete RVM file parser with support for all geometry types
 - ATT attribute file parser
