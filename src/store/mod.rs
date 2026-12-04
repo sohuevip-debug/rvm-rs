@@ -220,8 +220,10 @@ impl Store {
                 }
             }
             self.geometries[to_tail.0 as usize].next = Some(from_head);
-        } else if let NodeKind::Group(ref mut group) = self.nodes[to_idx].kind {
-            group.first_geometry = Some(from_head);
+        } else {
+            if let NodeKind::Group(ref mut group) = self.nodes[to_idx].kind {
+                group.first_geometry = Some(from_head);
+            }
             self.nodes[to_idx].first_geometry = Some(from_head);
         }
 
