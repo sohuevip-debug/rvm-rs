@@ -1331,7 +1331,13 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
     for cont in contours {
         let start = all_verts.len();
         all_verts.extend_from_slice(&cont.vertices);
-        all_normals.extend_from_slice(&cont.normals);
+        // Keep one normal slot per vertex. RVM contours may omit normals or
+        // provide fewer normals than vertices; a raw extend_from_slice would
+        // shift every subsequent contour's normal indices.
+        all_normals.extend(
+            (0..cont.vertices.len())
+                .map(|i| cont.normals.get(i).copied().unwrap_or(Vec3::ZERO)),
+        );
         let end = all_verts.len();
         contour_ranges.push(start..end);
     }
@@ -1399,8 +1405,11 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
         for i in 0..n {
             let from = handles[range.start + i];
             let to = handles[range.start + (i + 1) % n];
-            if from != to {
-                let _ = cdt.try_add_constraint(from, to);
+            if from != to && cdt.try_add_constraint(from, to).is_err() {
+                // Do not emit triangles from an unconstrained/partially
+                // constrained triangulation: centroid-only classification
+                // cannot prevent triangles from crossing polygon boundaries.
+                return;
             }
         }
     }
@@ -1433,7 +1442,11 @@ fn tessellate_complex_polygon(contours: &[&Contour], tri: &mut Triangulation) {
     let mut handle_to_out: HashMap<spade::handles::FixedVertexHandle, u32> = HashMap::new();
     for (i, &h) in handles.iter().enumerate() {
         handle_to_out.entry(h).or_insert_with(|| {
-            let fb = all_normals.get(i).copied().unwrap_or(poly_normal);
+            let fb = all_normals
+                .get(i)
+                .copied()
+                .filter(|n| n.length_squared() > 1e-20)
+                .unwrap_or(poly_normal);
             tri.add_vertex(all_verts[i], fb)
         });
     }
@@ -1550,5 +1563,76 @@ mod contour_projection_tests {
             .unwrap();
 
         assert!(normal.normalize().dot(Vec3::Z).abs() > 0.999);
+    }
+}
+
+
+#[cfg(test)]
+mod facetgroup_regression_tests {
+    use super::*;
+    use crate::store::geometry::{Contour, Polygon};
+
+    fn contour(points: &[(f32, f32)]) -> Contour {
+        Contour {
+            vertices: points.iter().map(|&(x, y)| Vec3::new(x, y, 0.0)).collect(),
+            normals: Vec::new(),
+        }
+    }
+
+    fn triangle_area_xy(tri: &Triangulation) -> f64 {
+        tri.indices
+            .chunks_exact(3)
+            .map(|face| {
+                let p = |i: u32| {
+                    let j = i as usize * 3;
+                    Vec3::new(tri.vertices[j], tri.vertices[j + 1], tri.vertices[j + 2])
+                };
+                let a = p(face[0]);
+                let b = p(face[1]);
+                let c = p(face[2]);
+                ((b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)).abs() as f64 * 0.5
+            })
+            .sum()
+    }
+
+    #[test]
+    fn polygon_with_hole_preserves_expected_area_and_hole() {
+        let outer = contour(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let hole = contour(&[(2.0, 2.0), (2.0, 4.0), (4.0, 4.0), (4.0, 2.0)]);
+        let polygon = Polygon { contours: vec![outer, hole] };
+        let mut tri = Triangulation::new();
+
+        tessellate_polygon(&polygon, &mut tri);
+
+        assert!(!tri.indices.is_empty(), "polygon must produce triangles");
+        assert!(
+            (triangle_area_xy(&tri) - 96.0).abs() < 1e-4,
+            "triangulated area must equal outer area minus hole area"
+        );
+        for face in tri.indices.chunks_exact(3) {
+            let p = |i: u32| {
+                let j = i as usize * 3;
+                Vec3::new(tri.vertices[j], tri.vertices[j + 1], tri.vertices[j + 2])
+            };
+            let center = (p(face[0]) + p(face[1]) + p(face[2])) / 3.0;
+            assert!(
+                !(center.x > 2.0 && center.x < 4.0 && center.y > 2.0 && center.y < 4.0),
+                "no triangle centroid may lie inside the hole"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_contour_normals_do_not_shift_following_contour_normals() {
+        let mut first = contour(&[(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)]);
+        first.normals = vec![Vec3::Z]; // deliberately incomplete
+        let second = contour(&[(0.5, 0.5), (0.5, 1.0), (1.0, 1.0), (1.0, 0.5)]);
+        let polygon = Polygon { contours: vec![first, second] };
+        let mut tri = Triangulation::new();
+
+        tessellate_polygon(&polygon, &mut tri);
+
+        assert!(!tri.indices.is_empty());
+        assert_eq!(tri.vertices.len(), tri.normals.len());
     }
 }
