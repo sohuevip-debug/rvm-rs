@@ -1,7 +1,7 @@
 use crate::parser::ParseError;
 use crate::store::geometry::*;
 use crate::store::node::*;
-use crate::store::{Store, UnknownChunk};
+use crate::store::{ChunkHeaderRecord, Store, UnknownChunk};
 use glam::{Affine3A, Mat3A, Vec3};
 use std::collections::HashMap;
 use std::convert::TryInto;
@@ -29,6 +29,7 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
             found: head.kind,
         });
     }
+    store.push_chunk_header(ChunkHeaderRecord { kind: head.kind.clone(), offset, reserved: head.reserved, parent: store.current_node(), payload_len: head.data.len() });
     parse_head(head.data, store)?;
     offset = head.next_offset;
 
@@ -40,6 +41,7 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
             found: model.kind,
         });
     }
+    store.push_chunk_header(ChunkHeaderRecord { kind: model.kind.clone(), offset, reserved: model.reserved, parent: store.current_node(), payload_len: model.data.len() });
     parse_modl(model.data, store)?;
     offset = model.next_offset;
 
@@ -52,13 +54,24 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
         }
 
         let chunk = read_chunk(input, offset)?;
+        store.push_chunk_header(ChunkHeaderRecord { kind: chunk.kind.clone(), offset, reserved: chunk.reserved, parent: store.current_node(), payload_len: chunk.data.len() });
         match chunk.kind.as_str() {
             "CNTB" => parse_cntb(chunk.data, store)?,
             "CNTE" => {
+                // The terminator carries its own version word; retain it without
+                // assuming it must match the corresponding CNTB version.
+                let end_version = if chunk.data.len() >= 4 {
+                    Some(read_u32_at(chunk.data, 0)?)
+                } else {
+                    None
+                };
                 // Some AVEVA Marine files contain an extra CNTE at root level.
-                if store.current_node().is_some_and(|id| {
-                    matches!(store.get_node(id).map(|node| &node.kind), Some(NodeKind::Group(_)))
+                if let Some(id) = store.current_node().filter(|id| {
+                    matches!(store.get_node(*id).map(|node| &node.kind), Some(NodeKind::Group(_)))
                 }) {
+                    if let Some(version) = end_version {
+                        store.set_group_end_version(id, version);
+                    }
                     store.pop_node_context();
                 }
             }
@@ -75,7 +88,12 @@ pub fn parse_rvm(input: &[u8], store: &mut Store) -> Result<(), ParseError> {
                 colors.insert(record.color_index, record.rgb);
                 store.push_color_record(record);
             }
-            "END:" | "END " => break,
+            "END:" | "END " => {
+                if chunk.data.len() >= 4 {
+                    store.set_end_chunk_version(read_u32_at(chunk.data, 0)?);
+                }
+                break;
+            },
             // Preserve extension chunks instead of silently discarding data we do not understand.
             _ => store.push_unknown_chunk(UnknownChunk {
                 kind: chunk.kind.clone(),
@@ -235,11 +253,17 @@ fn parse_cntb(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
         read_f32(data, &mut pos)?,
     ) * 0.001;
     let material = read_u32(data, &mut pos)?;
-    let transparency = if version == 3 || version == 4 {
-        // Both versions carry four opaque flag bytes. For v4, a word-swapped
-        // double-precision translation follows these bytes.
-        let _flags = data.get(pos..pos + 4).ok_or(ParseError::UnexpectedEof { offset: pos })?;
+    let cntb_flags = if version == 3 || version == 4 {
+        // Preserve these bytes as opaque metadata; their meaning is not yet established.
+        let bytes = data.get(pos..pos + 4).ok_or(ParseError::UnexpectedEof { offset: pos })?;
+        let flags: [u8; 4] = bytes.try_into().unwrap();
         pos += 4;
+        Some(flags)
+    } else {
+        None
+    };
+    let transparency = if version == 3 || version == 4 {
+        // For v4, a word-swapped double-precision translation follows the flags.
         if version == 4 {
             translation = read_word_swapped_translation(data, &mut pos)?;
         }
@@ -271,6 +295,9 @@ fn parse_cntb(data: &[u8], store: &mut Store) -> Result<(), ParseError> {
         attributes: Vec::new(),
     };
     let node_id = store.new_node(NodeKind::Group(group_node));
+    if let Some(flags) = cntb_flags {
+        store.set_group_cntb_flags(node_id, flags);
+    }
     store.set_node_version(node_id, version);
     store.push_node_context(node_id);
     Ok(())
