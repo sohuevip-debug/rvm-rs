@@ -239,7 +239,11 @@ impl Store {
         if let NodeKind::Group(group) = &mut source_kind {
             group.first_geometry = None;
         }
+        let source_version = self.node_versions.get(&source).copied();
         let new_id = self.new_node_detached(source_kind);
+        if let Some(version) = source_version {
+            self.node_versions.insert(new_id, version);
+        }
         self.append_child(parent, new_id);
         new_id
     }
@@ -249,6 +253,9 @@ impl Store {
             .get_geometry(source)
             .cloned()
             .unwrap_or_else(|| panic!("clone_geometry source not found: {:?}", source));
+        let source_version = self.geometry_versions.get(&source).copied();
+        let source_material = self.geometry_materials.get(&source).copied();
+        let source_opacity = self.geometry_opacities.get(&source).copied();
 
         let id = GeometryId(self.geometry_count as u32);
         self.geometry_count += 1;
@@ -256,6 +263,15 @@ impl Store {
         let mut geometry = source_geo;
         geometry.next = None;
         self.geometries.push(geometry);
+        if let Some(version) = source_version {
+            self.geometry_versions.insert(id, version);
+        }
+        if let Some(material) = source_material {
+            self.geometry_materials.insert(id, material);
+        }
+        if let Some(opacity) = source_opacity {
+            self.geometry_opacities.insert(id, opacity);
+        }
         self.append_geometry(parent, id);
         id
     }
@@ -734,6 +750,7 @@ mod tests {
             }],
         }));
         store.pop_node_context();
+        store.set_node_version(source, 3);
         let source_geo = store.new_geometry(
             source,
             GeometryKind::Cylinder(Cylinder {
@@ -742,8 +759,15 @@ mod tests {
             }),
         );
 
+        store.set_geometry_version(source_geo, 2);
+        store.set_geometry_material(source_geo, 7);
+        store.set_geometry_opacity(source_geo, 0x12345678);
         let cloned = store.clone_node(parent, source);
-        store.clone_geometry(cloned, source_geo);
+        let cloned_geo = store.clone_geometry(cloned, source_geo);
+        assert_eq!(store.node_version(cloned), Some(3));
+        assert_eq!(store.geometry_version(cloned_geo), Some(2));
+        assert_eq!(store.geometry_material(cloned_geo), Some(7));
+        assert_eq!(store.geometry_opacity(cloned_geo), Some(0x12345678));
 
         let cloned_node = store.get_node(cloned).unwrap();
         match &cloned_node.kind {
