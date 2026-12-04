@@ -468,6 +468,31 @@ impl Store {
         &self.att_header_attributes
     }
 
+    /// Apply one RVM file's color table only to geometries parsed from that file.
+    ///
+    /// A Store may contain multiple appended RVM files. Material indices are
+    /// local to each model, so applying a merged color table globally can make
+    /// a later file recolor earlier geometry with the same material index.
+    pub fn apply_rvm_colors_for_range(
+        &mut self,
+        start_geometry: usize,
+        colors: &HashMap<u32, u32>,
+    ) {
+        for index in start_geometry..self.geometries.len() {
+            let id = GeometryId(index as u32);
+            let Some(material) = self.geometry_materials.get(&id).copied() else {
+                continue;
+            };
+            let Some(rgb) = colors.get(&material).copied() else {
+                continue;
+            };
+            if let Some(geometry) = self.geometries.get_mut(index) {
+                geometry.color = rgb;
+                geometry.color_rgb = rgb;
+            }
+        }
+    }
+
     pub fn apply_rvm_colors(&mut self) {
         let colors: HashMap<u32, u32> = self.color_records.iter()
             .map(|record| (record.color_index, record.rgb))
