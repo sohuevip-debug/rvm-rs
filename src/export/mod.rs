@@ -2,12 +2,14 @@ pub mod cache;
 pub mod gltf;
 pub mod json;
 pub mod obj;
+pub mod scene_snapshot;
 pub mod tessellator;
 
 pub use cache::{CacheStats, GeometryCache};
 pub use gltf::{GltfExportOptions, GltfExporter};
 pub use json::JsonExporter;
 pub use obj::{ObjExportOptions, ObjExporter};
+pub use scene_snapshot::{SceneSnapshot, SceneSnapshotExporter};
 pub use tessellator::{FacetGroupTessellationStats, Tessellate, Triangulation};
 
 #[derive(Debug, thiserror::Error)]

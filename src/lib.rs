@@ -7,6 +7,7 @@ pub mod visitor;
 
 pub use export::{
     ExportError, GltfExportOptions, GltfExporter, JsonExporter, ObjExportOptions, ObjExporter,
+    SceneSnapshot, SceneSnapshotExporter,
 };
 pub use parser::{parse_att, parse_att_with_report, parse_rvm, parse_rvm_text, AttDiagnostic, AttDiagnosticKind, AttParseReport, ParseError};
 pub use store::Store;
