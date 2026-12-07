@@ -3,7 +3,7 @@
 //! Traversal is iterative and guards every linked list against cycles and bad indices.
 use std::collections::HashSet;
 use crate::math::BBox3;
-use crate::store::{GeometryId, GeometryKind, GeometryType, GroupChunkMetadata, NodeId, NodeKind, Store};
+use crate::store::{GeometryKind, GeometryType, GroupChunkMetadata, NodeId, NodeKind, Store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SnapshotNodeId(pub u32);
@@ -56,9 +56,9 @@ pub struct SnapshotGeometry {
 #[derive(Debug, Clone)]
 pub struct SnapshotColorRecord { pub color_kind:u32, pub color_index:u32, pub rgb:u32, pub alpha:u8 }
 #[derive(Debug, Clone)]
-pub struct SnapshotChunkHeader { pub kind:String, pub offset:usize, pub reserved:u32, pub parent:Option<SnapshotNodeId>, pub payload_len:usize }
+pub struct SnapshotChunkHeader { pub kind:String, pub offset:usize, pub reserved:u32, pub parent_store_index:Option<u32>, pub payload_len:usize }
 #[derive(Debug, Clone)]
-pub struct SnapshotUnknownChunk { pub kind:String, pub offset:usize, pub reserved:u32, pub parent:Option<SnapshotNodeId>, pub raw_bytes:Vec<u8> }
+pub struct SnapshotUnknownChunk { pub kind:String, pub offset:usize, pub reserved:u32, pub parent_store_index:Option<u32>, pub raw_bytes:Vec<u8> }
 #[derive(Debug, Clone)]
 pub struct SnapshotTrailingData { pub kind:String, pub offset:usize, pub bytes:Vec<u8> }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,8 +88,8 @@ impl SceneSnapshotExporter {
             roots:Vec::new(), nodes:Vec::new(), geometries:Vec::new(),
             colors:store.color_records().iter().map(|c|SnapshotColorRecord{color_kind:c.color_kind,color_index:c.color_index,rgb:c.rgb,alpha:c.alpha}).collect(),
             att_header_attributes:store.att_header_attributes().iter().map(|(k,v)|(store.get_string(*k).to_owned(),store.get_string(*v).to_owned())).collect(),
-            chunk_headers:store.chunk_headers().iter().map(|h|SnapshotChunkHeader{kind:h.kind.clone(),offset:h.offset,reserved:h.reserved,parent:h.parent.map(|n|SnapshotNodeId(n.0)),payload_len:h.payload_len}).collect(),
-            unknown_chunks:store.unknown_chunks().iter().map(|c|SnapshotUnknownChunk{kind:c.kind.clone(),offset:c.offset,reserved:c.reserved,parent:c.parent.map(|n|SnapshotNodeId(n.0)),raw_bytes:c.raw_bytes.clone()}).collect(),
+            chunk_headers:store.chunk_headers().iter().map(|h|SnapshotChunkHeader{kind:h.kind.clone(),offset:h.offset,reserved:h.reserved,parent_store_index:h.parent.map(|n|n.0),payload_len:h.payload_len}).collect(),
+            unknown_chunks:store.unknown_chunks().iter().map(|c|SnapshotUnknownChunk{kind:c.kind.clone(),offset:c.offset,reserved:c.reserved,parent_store_index:c.parent.map(|n|n.0),raw_bytes:c.raw_bytes.clone()}).collect(),
             known_chunk_trailing_data:store.known_chunk_trailing_data().iter().map(|d|SnapshotTrailingData{kind:d.kind.clone(),offset:d.offset,bytes:d.bytes.clone()}).collect(),
             end_chunk_version:store.end_chunk_version(), diagnostics:Vec::new(),
         };
