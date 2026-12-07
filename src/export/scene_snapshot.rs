@@ -65,7 +65,7 @@ pub struct SnapshotTrailingData { pub kind:String, pub offset:usize, pub bytes:V
 pub enum SnapshotDiagnostic {
     InvalidRoot(u32), InvalidChild{parent:u32,child:u32}, ChildCycle{parent:u32,child:u32},
     NodeReachedMoreThanOnce(u32), InvalidGeometry{owner:u32,geometry:u32},
-    GeometryCycle{owner:u32,geometry:u32},
+    GeometryCycle{owner:u32,geometry:u32}, GeometryOwnedMoreThanOnce(u32),
 }
 #[derive(Debug, Clone)]
 pub struct SceneSnapshot {
@@ -94,6 +94,7 @@ impl SceneSnapshotExporter {
             end_chunk_version:store.end_chunk_version(), diagnostics:Vec::new(),
         };
         let mut visited=HashSet::<u32>::new();
+        let mut geometry_owners=HashSet::<u32>::new();
         let mut stack:Vec<(NodeId,Option<SnapshotNodeId>)>=store.roots().iter().rev().map(|id|(*id,None)).collect();
         while let Some((native_id,parent))=stack.pop() {
             let Some(native)=store.get_node(native_id) else { out.diagnostics.push(SnapshotDiagnostic::InvalidRoot(native_id.0)); continue; };
@@ -128,6 +129,7 @@ impl SceneSnapshotExporter {
             while let Some(geometry_id)=gid {
                 if !geometry_seen.insert(geometry_id.0) { out.diagnostics.push(SnapshotDiagnostic::GeometryCycle{owner:native_id.0,geometry:geometry_id.0}); break; }
                 let Some(g)=store.get_geometry(geometry_id) else { out.diagnostics.push(SnapshotDiagnostic::InvalidGeometry{owner:native_id.0,geometry:geometry_id.0}); break; };
+                if !geometry_owners.insert(geometry_id.0) { out.diagnostics.push(SnapshotDiagnostic::GeometryOwnedMoreThanOnce(geometry_id.0)); break; }
                 let export_id=SnapshotGeometryId(out.geometries.len() as u32);
                 out.nodes[sid.0 as usize].geometries.push(export_id);
                 out.geometries.push(SnapshotGeometry{
