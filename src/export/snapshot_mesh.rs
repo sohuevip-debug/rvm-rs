@@ -25,6 +25,7 @@ impl SnapshotMesh {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SnapshotMeshDiagnostic {
+    InvalidOptions,
     MalformedAttributeLengths { geometry: SnapshotGeometryId },
     NonFiniteVertexData { geometry: SnapshotGeometryId },
     IndexOutOfRange { geometry: SnapshotGeometryId, index: u32, vertex_count: usize },
@@ -42,6 +43,7 @@ pub struct SnapshotMeshReport {
 impl SnapshotMeshReport {
     pub fn triangle_count(&self) -> usize { self.meshes.iter().map(SnapshotMesh::triangle_count).sum() }
     pub fn vertex_count(&self) -> usize { self.meshes.iter().map(SnapshotMesh::vertex_count).sum() }
+    pub fn is_valid(&self) -> bool { self.diagnostics.is_empty() }
 }
 
 impl SceneSnapshot {
@@ -50,6 +52,7 @@ impl SceneSnapshot {
     pub fn build_meshes(&self, tolerance: f32, scale: f32) -> SnapshotMeshReport {
         let mut report = SnapshotMeshReport::default();
         if !tolerance.is_finite() || tolerance <= 0.0 || !scale.is_finite() || scale <= 0.0 {
+            report.diagnostics.push(SnapshotMeshDiagnostic::InvalidOptions);
             return report;
         }
         for geometry in &self.geometries {
