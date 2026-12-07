@@ -1,0 +1,116 @@
+//! Native geometry to local-space triangle mesh conversion for scene snapshots.
+//!
+//! Mesh vertices remain in each geometry's local frame. The original affine
+//! transform, analytic payload and facet contours remain available on the source
+//! SnapshotGeometry, so tessellation never destroys native geometry semantics.
+use crate::export::{FacetGroupTessellationStats, Tessellate, Triangulation};
+use crate::store::GeometryKind;
+use super::{SceneSnapshot, SnapshotGeometryId};
+
+#[derive(Debug, Clone)]
+pub struct SnapshotMesh {
+    pub source_geometry: SnapshotGeometryId,
+    /// Local-space positions and normals, three f32 values per vertex.
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+    /// Triangle indices into positions/normals.
+    pub indices: Vec<u32>,
+    pub tessellation_error: f32,
+    pub facet_group_stats: Option<FacetGroupTessellationStats>,
+}
+impl SnapshotMesh {
+    pub fn vertex_count(&self) -> usize { self.positions.len() / 3 }
+    pub fn triangle_count(&self) -> usize { self.indices.len() / 3 }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapshotMeshDiagnostic {
+    MalformedAttributeLengths { geometry: SnapshotGeometryId },
+    NonFiniteVertexData { geometry: SnapshotGeometryId },
+    IndexOutOfRange { geometry: SnapshotGeometryId, index: u32, vertex_count: usize },
+    FacetGroupPartial { geometry: SnapshotGeometryId },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotMeshReport {
+    pub meshes: Vec<SnapshotMesh>,
+    pub diagnostics: Vec<SnapshotMeshDiagnostic>,
+    /// RVM Line records are native axes/annotations, not surface geometry.
+    pub line_records_without_surface_mesh: usize,
+    pub empty_tessellations: usize,
+}
+impl SnapshotMeshReport {
+    pub fn triangle_count(&self) -> usize { self.meshes.iter().map(SnapshotMesh::triangle_count).sum() }
+    pub fn vertex_count(&self) -> usize { self.meshes.iter().map(SnapshotMesh::vertex_count).sum() }
+}
+
+impl SceneSnapshot {
+    /// Tessellate all surface-capable native geometry into local-space meshes.
+    /// tolerance controls chord error; scale controls adaptive sampling density.
+    pub fn build_meshes(&self, tolerance: f32, scale: f32) -> SnapshotMeshReport {
+        let mut report = SnapshotMeshReport::default();
+        if !tolerance.is_finite() || tolerance <= 0.0 || !scale.is_finite() || scale <= 0.0 {
+            return report;
+        }
+        for geometry in &self.geometries {
+            let mut facet_stats = None;
+            let tri = match &geometry.native_kind {
+                GeometryKind::Line(_) => {
+                    report.line_records_without_surface_mesh += 1;
+                    continue;
+                }
+                GeometryKind::FacetGroup(group) => {
+                    let (tri, stats) = group.tessellate_with_stats(tolerance, scale);
+                    if stats.polygons_invalid > 0 || stats.polygons_degenerate > 0
+                        || stats.polygons_vertex_insert_failed > 0
+                        || stats.polygons_constraint_conflict > 0 || stats.polygons_without_faces > 0 {
+                        report.diagnostics.push(SnapshotMeshDiagnostic::FacetGroupPartial { geometry: geometry.id });
+                    }
+                    facet_stats = Some(stats);
+                    tri
+                }
+                kind => tessellate_native(kind, tolerance, scale),
+            };
+            if tri.indices.is_empty() || tri.vertices.is_empty() {
+                report.empty_tessellations += 1;
+                continue;
+            }
+            if tri.vertices.len() % 3 != 0 || tri.normals.len() != tri.vertices.len() || tri.indices.len() % 3 != 0 {
+                report.diagnostics.push(SnapshotMeshDiagnostic::MalformedAttributeLengths { geometry: geometry.id });
+                continue;
+            }
+            let vertex_count = tri.vertices.len() / 3;
+            if !tri.vertices.iter().chain(tri.normals.iter()).all(|v| v.is_finite()) {
+                report.diagnostics.push(SnapshotMeshDiagnostic::NonFiniteVertexData { geometry: geometry.id });
+                continue;
+            }
+            if let Some(&bad) = tri.indices.iter().find(|&&index| index as usize >= vertex_count) {
+                report.diagnostics.push(SnapshotMeshDiagnostic::IndexOutOfRange {
+                    geometry: geometry.id, index: bad, vertex_count,
+                });
+                continue;
+            }
+            report.meshes.push(SnapshotMesh {
+                source_geometry: geometry.id, positions: tri.vertices, normals: tri.normals,
+                indices: tri.indices, tessellation_error: tri.error, facet_group_stats: facet_stats,
+            });
+        }
+        report
+    }
+}
+
+fn tessellate_native(kind: &GeometryKind, tolerance: f32, scale: f32) -> Triangulation {
+    match kind {
+        GeometryKind::Pyramid(v) => v.tessellate(tolerance, scale),
+        GeometryKind::Box(v) => v.tessellate(tolerance, scale),
+        GeometryKind::RectangularTorus(v) => v.tessellate(tolerance, scale),
+        GeometryKind::CircularTorus(v) => v.tessellate(tolerance, scale),
+        GeometryKind::EllipticalDish(v) => v.tessellate(tolerance, scale),
+        GeometryKind::SphericalDish(v) => v.tessellate(tolerance, scale),
+        GeometryKind::Snout(v) => v.tessellate(tolerance, scale),
+        GeometryKind::Cylinder(v) => v.tessellate(tolerance, scale),
+        GeometryKind::Sphere(v) => v.tessellate(tolerance, scale),
+        GeometryKind::Line(v) => v.tessellate(tolerance, scale),
+        GeometryKind::FacetGroup(v) => v.tessellate(tolerance, scale),
+    }
+}
