@@ -1,0 +1,22 @@
+[package]
+name = "rvm-rs"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+glam = "0.30"
+nom = "8.0"
+memmap2 = "0.9"
+thiserror = "2.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+regex = "1.10"
+spade = "2"
+
+[dev-dependencies]
+proptest = "1.0"
+criterion = "0.5"
+
+[[bench]]
+name = "tessellation_benchmark"
+harness = false
