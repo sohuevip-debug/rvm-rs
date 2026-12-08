@@ -81,8 +81,8 @@ fn exact_segment_parameter(a: glam::Vec3, b: glam::Vec3, p: glam::Vec3) -> Optio
 }
 
 /// Build per-triangle-edge provenance from output vertex identities emitted by
-/// the tessellator. This avoids re-identifying CDT edges by comparing rounded 3D
-/// coordinates after projection and f32 mesh emission.
+/// the tessellator. An undirected vertex-pair index keeps this near-linear in
+/// triangle-edge and provenance counts, without coordinate-based re-identification.
 fn collect_contour_edge_sources_from_topology(
     indices: &[u32],
     provenance: &[FacetGroupContourEdgeProvenance],
@@ -91,16 +91,29 @@ fn collect_contour_edge_sources_from_topology(
     let mut valid = indices.len() % 3 == 0;
     let referenced_vertices: std::collections::HashSet<u32> = indices.iter().copied().collect();
     let mut provenance_matched = vec![false; provenance.len()];
-    if provenance.iter().any(|source|
-        !referenced_vertices.contains(&source.mesh_vertex_from)
-            || !referenced_vertices.contains(&source.mesh_vertex_to)
-    ) { valid = false; }
+    let mut provenance_by_edge: std::collections::HashMap<(u32, u32), Vec<usize>> =
+        std::collections::HashMap::with_capacity(provenance.len());
+    for (source_index, source) in provenance.iter().enumerate() {
+        if !referenced_vertices.contains(&source.mesh_vertex_from)
+            || !referenced_vertices.contains(&source.mesh_vertex_to) {
+            valid = false;
+        }
+        let key = if source.mesh_vertex_from <= source.mesh_vertex_to {
+            (source.mesh_vertex_from, source.mesh_vertex_to)
+        } else {
+            (source.mesh_vertex_to, source.mesh_vertex_from)
+        };
+        provenance_by_edge.entry(key).or_default().push(source_index);
+    }
     for (triangle_index, face) in indices.chunks_exact(3).enumerate() {
         for local_edge in 0..3 {
             let slot = triangle_index * 3 + local_edge;
             let from = face[local_edge];
             let to = face[(local_edge + 1) % 3];
-            for (source_index, source) in provenance.iter().enumerate() {
+            let key = if from <= to { (from, to) } else { (to, from) };
+            if let Some(source_indices) = provenance_by_edge.get(&key) {
+            for &source_index in source_indices {
+                let source = &provenance[source_index];
                 let (direction, interval) = if source.mesh_vertex_from == from
                     && source.mesh_vertex_to == to {
                     (SnapshotMeshContourEdgeDirection::Same, source.source_interval)
@@ -125,6 +138,7 @@ fn collect_contour_edge_sources_from_topology(
                     direction,
                     source_interval: interval,
                 });
+            }
             }
             result[slot].sort_by(|a,b| (a.source_polygon_index,a.source_contour_index,a.source_edge_index,a.direction)
                 .cmp(&(b.source_polygon_index,b.source_contour_index,b.source_edge_index,b.direction))
@@ -908,6 +922,32 @@ mod provenance_regression_tests {
         assert!(tri.normals.is_empty());
         assert!(tri.indices.is_empty());
         assert!(provenance.is_empty());
+    }
+
+    #[test]
+    fn topology_collector_keeps_multiple_sources_for_same_mesh_edge() {
+        let metadata = vec![
+            FacetGroupContourEdgeProvenance {
+                polygon_index: 0, source_contour_index: 0, source_edge_index: 2,
+                mesh_vertex_from: 0, mesh_vertex_to: 1, source_interval: [0.0, 1.0],
+            },
+            FacetGroupContourEdgeProvenance {
+                polygon_index: 0, source_contour_index: 1, source_edge_index: 3,
+                mesh_vertex_from: 1, mesh_vertex_to: 0, source_interval: [1.0, 0.0],
+            },
+        ];
+        let (edges, valid) =
+            collect_contour_edge_sources_from_topology(&[0, 1, 2], &metadata);
+        assert!(valid);
+        assert_eq!(edges[0].len(), 2);
+        assert!(edges[0].iter().any(|source|
+            source.source_contour_index == 0
+                && source.direction == SnapshotMeshContourEdgeDirection::Same
+                && source.source_interval == [0.0, 1.0]));
+        assert!(edges[0].iter().any(|source|
+            source.source_contour_index == 1
+                && source.direction == SnapshotMeshContourEdgeDirection::Reversed
+                && source.source_interval == [0.0, 1.0]));
     }
 
 fn topology_collector_rejects_orphaned_and_unreferenced_provenance() {
