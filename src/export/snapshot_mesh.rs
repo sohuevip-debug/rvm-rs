@@ -94,9 +94,11 @@ fn collect_contour_edge_sources_from_topology(
     let mut provenance_by_edge: std::collections::HashMap<(u32, u32), Vec<usize>> =
         std::collections::HashMap::with_capacity(provenance.len());
     for (source_index, source) in provenance.iter().enumerate() {
-        if !referenced_vertices.contains(&source.mesh_vertex_from)
+        if source.mesh_vertex_from == source.mesh_vertex_to
+            || !referenced_vertices.contains(&source.mesh_vertex_from)
             || !referenced_vertices.contains(&source.mesh_vertex_to) {
             valid = false;
+            continue;
         }
         let key = if source.mesh_vertex_from <= source.mesh_vertex_to {
             (source.mesh_vertex_from, source.mesh_vertex_to)
@@ -873,9 +875,7 @@ fn tessellate_native(kind: &GeometryKind, tolerance: f32, scale: f32) -> Triangu
 #[cfg(test)]
 mod provenance_regression_tests {
  use super::*;
- #[test]
-     #[test]
-        #[test]
+    #[test]
     fn cdt_splits_source_edge_at_existing_contour_vertex() {
         // The inner contour touches the outer contour at (5, 0), which lies
         // strictly inside outer contour edge 0. Spade must return both
@@ -948,6 +948,22 @@ mod provenance_regression_tests {
             source.source_contour_index == 1
                 && source.direction == SnapshotMeshContourEdgeDirection::Reversed
                 && source.source_interval == [0.0, 1.0]));
+    }
+
+    #[test]
+    fn topology_collector_rejects_zero_length_mesh_edge_provenance() {
+        let metadata = vec![FacetGroupContourEdgeProvenance {
+            polygon_index: 0,
+            source_contour_index: 0,
+            source_edge_index: 0,
+            mesh_vertex_from: 1,
+            mesh_vertex_to: 1,
+            source_interval: [0.0, 1.0],
+        }];
+        let (edges, valid) =
+            collect_contour_edge_sources_from_topology(&[1, 2, 3], &metadata);
+        assert!(!valid);
+        assert!(edges.iter().all(Vec::is_empty));
     }
 
     #[test]
