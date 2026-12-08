@@ -111,9 +111,14 @@ fn snapshot_to_normalized(
         file.map(|item| item.path.clone())
             .filter(|value| !value.trim().is_empty())
     });
-    let source_version = snapshot.end_chunk_version.map(|value| value.to_string());
+    // CNTE's version is retained as native metadata, not promoted to a
+    // document-wide source version without a parser guarantee.
+    let source_version = None;
 
     let mut document_attributes = Vec::new();
+    if let Some(version) = snapshot.end_chunk_version {
+        document_attributes.push(raw_unsigned("end_chunk_version", version as u64, "CNTE", None, None));
+    }
     if let Some(file) = file {
         for (name, value) in [
             ("info", &file.info), ("note", &file.note), ("date", &file.date),
@@ -199,10 +204,8 @@ fn snapshot_to_normalized(
     ));
 
     let mut materials = BTreeMap::<String, RvmMaterialRecord>::new();
-    let mut material_index_keys = HashMap::<u32, String>::new();
     for color in &snapshot.colors {
         let key = format!("color-index:{}:kind:{}", color.color_index, color.color_kind);
-        material_index_keys.insert(color.color_index, key.clone());
         materials.entry(key.clone()).or_insert_with(|| RvmMaterialRecord {
             key,
             name: Some(format!("RVM color {}", color.color_index)),
@@ -232,7 +235,10 @@ fn snapshot_to_normalized(
         let mut group_transparency_percent = None;
 
         if let Some(group) = &node.group {
-            material_key = material_index_keys.get(&group.material).cloned();
+            // Group material is a file-local index. The parser snapshot does
+            // not carry a resolved group RGB, so preserve the index natively
+            // rather than risk assigning a color from another appended file.
+            material_key = None;
             group_transparency_percent = Some(group.transparency_percent);
             raw_attributes.push(raw_signed("native_group_id", group.native_id as i64, "CNTB", None, None));
             raw_attributes.push(raw_unsigned("material_index", group.material as u64, "CNTB", None, None));
@@ -261,9 +267,10 @@ fn snapshot_to_normalized(
 
         for geometry_id in &node.geometries {
             let Some(geometry) = snapshot.geometry(*geometry_id) else { continue; };
-            let geometry_material_key = geometry.material_index
-                .and_then(|index| material_index_keys.get(&index).cloned())
-                .or_else(|| Some(rgb_material_key(geometry.color_rgb)));
+            // Geometry.color_rgb is already resolved by the parser's
+            // file-range-aware color application. Prefer it over the raw
+            // material index, whose namespace may collide in appended files.
+            let geometry_material_key = Some(rgb_material_key(geometry.color_rgb));
             if let Some(key) = &geometry_material_key {
                 materials.entry(key.clone()).or_insert_with(|| RvmMaterialRecord {
                     key: key.clone(),
@@ -499,6 +506,9 @@ fn geometry_raw_attributes(geometry: &SnapshotGeometry) -> Vec<RvmRawAttribute> 
         raw_float_array("bbox_world_min", &geometry.bbox_world.min.map(|v| v as f64), "GEOMETRY"),
         raw_float_array("bbox_world_max", &geometry.bbox_world.max.map(|v| v as f64), "GEOMETRY"),
     ];
+    if let Some(material_index) = geometry.material_index {
+        attrs.push(raw_unsigned("material_index", material_index as u64, "GEOMETRY", None, None));
+    }
     if let Some(name) = &geometry.color_name {
         attrs.push(raw_string("color_name", name, "GEOMETRY", None, None));
     }
