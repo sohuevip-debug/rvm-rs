@@ -91,6 +91,8 @@ fn collect_contour_edge_sources_from_topology(
     let mut valid = indices.len() % 3 == 0;
     let referenced_vertices: std::collections::HashSet<u32> = indices.iter().copied().collect();
     let mut provenance_matched = vec![false; provenance.len()];
+    let mut source_edge_intervals: std::collections::HashMap<(u32, u32, u32), Vec<(f64, f64)>> =
+        std::collections::HashMap::with_capacity(provenance.len());
     let mut provenance_by_edge: std::collections::HashMap<(u32, u32), Vec<usize>> =
         std::collections::HashMap::with_capacity(provenance.len());
     for (source_index, source) in provenance.iter().enumerate() {
@@ -100,6 +102,18 @@ fn collect_contour_edge_sources_from_topology(
             valid = false;
             continue;
         }
+        let interval = source.source_interval;
+        if !interval[0].is_finite() || !interval[1].is_finite()
+            || !(0.0..=1.0).contains(&interval[0])
+            || !(0.0..=1.0).contains(&interval[1])
+            || interval[0] == interval[1] {
+            valid = false;
+            continue;
+        }
+        source_edge_intervals
+            .entry((source.polygon_index, source.source_contour_index, source.source_edge_index))
+            .or_default()
+            .push((interval[0].min(interval[1]), interval[0].max(interval[1])));
         let key = if source.mesh_vertex_from <= source.mesh_vertex_to {
             (source.mesh_vertex_from, source.mesh_vertex_to)
         } else {
@@ -152,7 +166,32 @@ fn collect_contour_edge_sources_from_topology(
         }
     }
     if provenance_matched.iter().any(|matched| !matched) { valid = false; }
+    if source_edge_intervals.values().any(|intervals| !source_edge_interval_coverage_is_complete(intervals)) {
+        valid = false;
+    }
     (result, valid)
+}
+
+/// Verify that the emitted sub-edges cover the complete original contour edge.
+/// Overlaps are tolerated (for coincident topology records); gaps are not.
+fn source_edge_interval_coverage_is_complete(intervals: &[(f64, f64)]) -> bool {
+    if intervals.is_empty() {
+        return false;
+    }
+    let mut ordered = intervals.to_vec();
+    ordered.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+    const ENDPOINT_EPSILON: f64 = 1.0e-9;
+    if ordered[0].0 > ENDPOINT_EPSILON {
+        return false;
+    }
+    let mut covered_until = ordered[0].1;
+    for &(start, end) in ordered.iter().skip(1) {
+        if start > covered_until + ENDPOINT_EPSILON {
+            return false;
+        }
+        covered_until = covered_until.max(end);
+    }
+    covered_until >= 1.0 - ENDPOINT_EPSILON
 }
 
 #[cfg(test)]
@@ -986,6 +1025,27 @@ mod provenance_regression_tests {
     fn topology_collector_rejects_non_triangle_index_tail() {
         let (edges,valid)=collect_contour_edge_sources_from_topology(&[0,1,2,3],&[]);
         assert!(!valid); assert_eq!(edges.len(),4);
+    }
+
+    #[test]
+    fn source_edge_interval_coverage_accepts_contiguous_split_and_reverse_segments() {
+        assert!(source_edge_interval_coverage_is_complete(&[(0.5, 1.0), (0.0, 0.5)]));
+        assert!(source_edge_interval_coverage_is_complete(&[(1.0, 0.5), (0.5, 0.0)]));
+    }
+
+    #[test]
+    fn source_edge_interval_coverage_rejects_missing_prefix_middle_and_suffix() {
+        assert!(!source_edge_interval_coverage_is_complete(&[(0.2, 1.0)]));
+        assert!(!source_edge_interval_coverage_is_complete(&[(0.0, 0.4), (0.6, 1.0)]));
+        assert!(!source_edge_interval_coverage_is_complete(&[(0.0, 0.8)]));
+        assert!(!source_edge_interval_coverage_is_complete(&[]));
+    }
+
+    #[test]
+    fn source_edge_interval_coverage_keeps_overlapping_fragments_covered() {
+        assert!(source_edge_interval_coverage_is_complete(&[
+            (0.0, 0.6), (0.4, 1.0), (0.0, 1.0),
+        ]));
     }
 
     #[test]
