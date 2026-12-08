@@ -1184,6 +1184,7 @@ pub struct FacetGroupContourEdgeProvenance {
     pub mesh_vertex_from: u32,
     pub mesh_vertex_to: u32,
     /// Parameters of the directed output edge on the source contour edge.
+    /// Both values are finite and within the closed source-segment interval [0, 1].
     pub source_interval: [f64; 2],
 }
 
@@ -1598,19 +1599,25 @@ fn tessellate_complex_polygon(
         let to_handle = edge.to().fix();
         let (Some(&mesh_vertex_from), Some(&mesh_vertex_to)) =
             (handle_to_out.get(&from_handle), handle_to_out.get(&to_handle)) else { continue; };
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let denominator = dx * dx + dy * dy;
+        if !denominator.is_finite() || denominator <= 0.0 {
+            continue;
+        }
         let parameter = |p: [f64; 2]| {
-            let dx = b[0] - a[0];
-            let dy = b[1] - a[1];
-            let denominator = dx * dx + dy * dy;
-            if denominator == 0.0 { 0.0 } else {
-                ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / denominator
-            }
+            ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / denominator
         };
         let from_pos = edge.from().position();
         let to_pos = edge.to().position();
         let ta = parameter([from_pos.x, from_pos.y]);
         let tb = parameter([to_pos.x, to_pos.y]);
-        if ta.is_finite() && tb.is_finite() && ta != tb {
+        // Spade's returned edge handle proves topological constraint membership.
+        // Still reject numerically unrepresentable endpoints rather than clamp
+        // or invent a source parameter outside the original segment.
+        if ta.is_finite() && tb.is_finite()
+            && (0.0..=1.0).contains(&ta) && (0.0..=1.0).contains(&tb)
+            && ta != tb {
             edge_provenance.push(FacetGroupContourEdgeProvenance {
                 polygon_index, source_contour_index, source_edge_index,
                 mesh_vertex_from, mesh_vertex_to, source_interval: [ta, tb],

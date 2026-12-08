@@ -65,8 +65,9 @@ pub struct SnapshotMeshContourVertexSource {
     pub source_vertex_index: u32,
 }
 
-/// Strict zero-tolerance segment test in the source coordinate domain.
-/// No nearest-point or epsilon-based fallback is permitted.
+/// Strict zero-tolerance segment test retained for legacy regression coverage.
+/// Production provenance now comes from tessellator topology, not coordinate matching.
+#[cfg(test)]
 fn exact_segment_parameter(a: glam::Vec3, b: glam::Vec3, p: glam::Vec3) -> Option<f64> {
     let d = [b.x as f64-a.x as f64, b.y as f64-a.y as f64, b.z as f64-a.z as f64];
     let q = [p.x as f64-a.x as f64, p.y as f64-a.y as f64, p.z as f64-a.z as f64];
@@ -128,6 +129,7 @@ fn collect_contour_edge_sources_from_topology(
     (result, valid)
 }
 
+#[cfg(test)]
 fn collect_contour_edge_sources(
     positions: &[f32], indices: &[u32],
     triangle_sources: &[Option<SnapshotMeshTriangleSource>],
@@ -631,11 +633,11 @@ pub struct SnapshotMeshProvenanceSummary {
     pub vertices_with_multiple_contour_sources: usize,
     /// Total number of vertex-to-contour-vertex provenance links.
     pub contour_vertex_source_links: usize,
-    /// Mesh triangle edges exactly matching at least one original contour segment.
+    /// Mesh triangle edges mapped to source contour segments through tessellator topology.
     pub triangle_edges_with_contour_sources: usize,
-    /// Mesh triangle edges without an exact original contour segment (usually CDT edges).
+    /// Mesh triangle edges without a mapped source contour segment (usually CDT interior edges).
     pub triangle_edges_without_contour_sources: usize,
-    /// Total edge-to-source-contour-segment provenance links.
+    /// Total topology-derived edge-to-source-contour-segment provenance links.
     pub contour_edge_source_links: usize,
 }
 impl SnapshotMeshProvenanceSummary {
