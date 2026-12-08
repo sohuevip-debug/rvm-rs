@@ -5,7 +5,7 @@
 //! SnapshotGeometry, so tessellation never destroys native geometry semantics.
 use crate::export::{FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
 use crate::store::GeometryKind;
-use super::{SceneSnapshot, SnapshotGeometryId};
+use super::{SceneSnapshot, SnapshotGeometryId, SnapshotGeometrySourceRef};
 
 #[derive(Debug, Clone)]
 pub struct SnapshotMesh {
@@ -119,6 +119,40 @@ fn validate_triangle_sources(
 impl SnapshotMesh {
     pub fn vertex_count(&self) -> usize { self.positions.len() / 3 }
     pub fn triangle_count(&self) -> usize { self.indices.len() / 3 }
+
+    /// Shared native source identity; derived meshes never become source identities.
+    pub fn source_ref(&self) -> SnapshotGeometrySourceRef {
+        SnapshotGeometrySourceRef { geometry: self.source_geometry }
+    }
+
+    pub fn provenance_summary(&self) -> SnapshotMeshProvenanceSummary {
+        SnapshotMeshProvenanceSummary {
+            vertices_with_source_polygon: self.vertex_sources.iter().filter(|v| v.is_some()).count(),
+            vertices_without_source_polygon: self.vertex_sources.iter().filter(|v| v.is_none()).count(),
+            triangles_with_source_polygon: self.triangle_sources.iter().filter(|v| v.is_some()).count(),
+            triangles_without_source_polygon: self.triangle_sources.iter().filter(|v| v.is_none()).count(),
+        }
+    }
+}
+
+/// Counts are based on exact polygon-level provenance, not guessed geometric matches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotMeshProvenanceSummary {
+    pub vertices_with_source_polygon: usize,
+    pub vertices_without_source_polygon: usize,
+    pub triangles_with_source_polygon: usize,
+    pub triangles_without_source_polygon: usize,
+}
+impl SnapshotMeshProvenanceSummary {
+    pub fn vertices_total(&self) -> usize {
+        self.vertices_with_source_polygon + self.vertices_without_source_polygon
+    }
+    pub fn triangles_total(&self) -> usize {
+        self.triangles_with_source_polygon + self.triangles_without_source_polygon
+    }
+    pub fn is_complete(&self) -> bool {
+        self.vertices_without_source_polygon == 0 && self.triangles_without_source_polygon == 0
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +179,22 @@ impl SnapshotMeshReport {
     pub fn triangle_count(&self) -> usize { self.meshes.iter().map(SnapshotMesh::triangle_count).sum() }
     pub fn vertex_count(&self) -> usize { self.meshes.iter().map(SnapshotMesh::vertex_count).sum() }
     pub fn is_valid(&self) -> bool { self.diagnostics.is_empty() }
+
+    /// Aggregate exact source-polygon coverage across all emitted meshes.
+    pub fn provenance_summary(&self) -> SnapshotMeshProvenanceSummary {
+        self.meshes.iter().fold(SnapshotMeshProvenanceSummary::default(), |mut total, mesh| {
+            let current = mesh.provenance_summary();
+            total.vertices_with_source_polygon += current.vertices_with_source_polygon;
+            total.vertices_without_source_polygon += current.vertices_without_source_polygon;
+            total.triangles_with_source_polygon += current.triangles_with_source_polygon;
+            total.triangles_without_source_polygon += current.triangles_without_source_polygon;
+            total
+        })
+    }
+
+    pub fn meshes_with_complete_provenance(&self) -> usize {
+        self.meshes.iter().filter(|mesh| mesh.provenance_summary().is_complete()).count()
+    }
 }
 
 impl SceneSnapshot {

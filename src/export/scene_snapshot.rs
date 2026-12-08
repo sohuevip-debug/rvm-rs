@@ -9,6 +9,21 @@ use crate::store::{GeometryKind, GeometryType, GroupChunkMetadata, NodeId, NodeK
 pub struct SnapshotNodeId(pub u32);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SnapshotGeometryId(pub u32);
+
+/// Snapshot-scoped identity shared by every representation derived from one native geometry.
+/// This is deliberately not a file-stable identifier or a Store arena index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SnapshotGeometrySourceRef {
+    pub geometry: SnapshotGeometryId,
+}
+
+/// Representation family available from the preserved native RVM record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotGeometryRepresentationKind {
+    AnalyticPrimitive,
+    FacetGroup,
+    Line,
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotNodeKind { File, Model, Group }
 #[derive(Debug, Clone)]
@@ -52,6 +67,21 @@ pub struct SnapshotGeometry {
     pub color:u32, pub color_rgb:u32, pub color_name:Option<String>,
     pub transparency_percent:u32, pub sample_start_angle:f32,
     pub material_index:Option<u32>, pub raw_opacity:Option<u32>, pub native_version:Option<u32>,
+}
+
+impl SnapshotGeometry {
+    /// Identity to attach to mesh, B-Rep, or other derived representations.
+    pub fn source_ref(&self) -> SnapshotGeometrySourceRef {
+        SnapshotGeometrySourceRef { geometry: self.id }
+    }
+
+    pub fn representation_kind(&self) -> SnapshotGeometryRepresentationKind {
+        match self.native_kind {
+            GeometryKind::FacetGroup(_) => SnapshotGeometryRepresentationKind::FacetGroup,
+            GeometryKind::Line(_) => SnapshotGeometryRepresentationKind::Line,
+            _ => SnapshotGeometryRepresentationKind::AnalyticPrimitive,
+        }
+    }
 }
 #[derive(Debug, Clone)]
 pub struct SnapshotColorRecord { pub color_kind:u32, pub color_index:u32, pub rgb:u32, pub alpha:u8 }

@@ -11,11 +11,10 @@ pub use cache::{CacheStats, GeometryCache};
 pub use gltf::{GltfExportOptions, GltfExporter};
 pub use json::JsonExporter;
 pub use obj::{ObjExportOptions, ObjExporter};
-pub use scene_snapshot::{SceneSnapshot, SceneSnapshotExporter};
+pub use scene_snapshot::{SceneSnapshot, SceneSnapshotExporter, SnapshotGeometryRepresentationKind, SnapshotGeometrySourceRef};
 pub use summary::SceneSnapshotSummary;
-pub use snapshot_mesh::{SnapshotMesh, SnapshotMeshDiagnostic, SnapshotMeshReport};
+pub use snapshot_mesh::{SnapshotMesh, SnapshotMeshDiagnostic, SnapshotMeshProvenanceSummary, SnapshotMeshReport, SnapshotMeshTriangleSource, SnapshotMeshVertexSource};
 pub use tessellator::{FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
-pub use snapshot_mesh::SnapshotMeshTriangleSource;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
