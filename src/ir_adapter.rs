@@ -661,4 +661,39 @@ mod tests {
             1.0,
         ]);
     }
+
+    #[test]
+    fn synthetic_store_imports_through_the_real_rvm_adapter() {
+        use crate::{
+            math::BBox3,
+            store::{geometry::{Box as RvmBox, GeometryKind}, GroupNode, NodeKind},
+        };
+
+        let mut store = Store::new();
+        let name = store.intern_string("Root Group");
+        let root = store.new_node(NodeKind::Group(GroupNode {
+            name,
+            translation: glam::Vec3::new(1.0, 2.0, 3.0),
+            material: 0,
+            transparency: 0,
+            id: -1,
+            bbox_world: BBox3::new(),
+            first_geometry: None,
+            attributes: Vec::new(),
+        }));
+        store.new_geometry(root, GeometryKind::Box(RvmBox {
+            lengths: [2.0, 3.0, 4.0],
+        }));
+
+        let report = import_store(&store, "synthetic.rvm", None, 0.01, 1.0)
+            .expect("synthetic Store should convert into a validated IR document");
+        assert_eq!(report.document.units, UnitSystem::Meter);
+        assert_eq!(report.document.occurrences.len(), 1);
+        assert_eq!(report.document.root_occurrences().count(), 1);
+        assert_eq!(report.document.geometries.len(), 1);
+        let occurrence = report.document.root_occurrences().next().unwrap();
+        assert_eq!(occurrence.transform.matrix[12], 1.0);
+        assert_eq!(occurrence.transform.matrix[13], 2.0);
+        assert_eq!(occurrence.transform.matrix[14], 3.0);
+    }
 }
