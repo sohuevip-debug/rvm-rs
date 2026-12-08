@@ -125,6 +125,34 @@ impl SnapshotMesh {
         SnapshotGeometrySourceRef { geometry: self.source_geometry }
     }
 
+    /// Measure mesh defects without mutating or silently repairing source geometry.
+    pub fn quality_summary(&self) -> SnapshotMeshQualitySummary {
+        let vertex_count = self.vertex_count();
+        let mut referenced = vec![false; vertex_count];
+        for &index in &self.indices {
+            if let Some(slot) = referenced.get_mut(index as usize) { *slot = true; }
+        }
+        let degenerate_triangles = self.indices.chunks_exact(3).filter(|face| {
+            let point = |index: u32| {
+                let offset = index as usize * 3;
+                glam::Vec3::new(self.positions[offset], self.positions[offset + 1], self.positions[offset + 2])
+            };
+            let a = point(face[0]);
+            let b = point(face[1]);
+            let c = point(face[2]);
+            (b - a).cross(c - a).length_squared() <= 1.0e-20
+        }).count();
+        let non_unit_normals = self.normals.chunks_exact(3).filter(|normal| {
+            let n = glam::Vec3::new(normal[0], normal[1], normal[2]);
+            (n.length() - 1.0).abs() > 1.0e-3
+        }).count();
+        SnapshotMeshQualitySummary {
+            degenerate_triangles,
+            unreferenced_vertices: referenced.iter().filter(|used| !**used).count(),
+            non_unit_normals,
+        }
+    }
+
     pub fn provenance_summary(&self) -> SnapshotMeshProvenanceSummary {
         SnapshotMeshProvenanceSummary {
             vertices_with_source_polygon: self.vertex_sources.iter().filter(|v| v.is_some()).count(),
@@ -132,6 +160,19 @@ impl SnapshotMesh {
             triangles_with_source_polygon: self.triangle_sources.iter().filter(|v| v.is_some()).count(),
             triangles_without_source_polygon: self.triangle_sources.iter().filter(|v| v.is_none()).count(),
         }
+    }
+}
+
+/// Non-destructive mesh quality counters. These are observations, not automatic repairs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SnapshotMeshQualitySummary {
+    pub degenerate_triangles: usize,
+    pub unreferenced_vertices: usize,
+    pub non_unit_normals: usize,
+}
+impl SnapshotMeshQualitySummary {
+    pub fn is_clean(&self) -> bool {
+        self.degenerate_triangles == 0 && self.unreferenced_vertices == 0 && self.non_unit_normals == 0
     }
 }
 
@@ -188,6 +229,16 @@ impl SnapshotMeshReport {
             total.vertices_without_source_polygon += current.vertices_without_source_polygon;
             total.triangles_with_source_polygon += current.triangles_with_source_polygon;
             total.triangles_without_source_polygon += current.triangles_without_source_polygon;
+            total
+        })
+    }
+
+    pub fn quality_summary(&self) -> SnapshotMeshQualitySummary {
+        self.meshes.iter().fold(SnapshotMeshQualitySummary::default(), |mut total, mesh| {
+            let current = mesh.quality_summary();
+            total.degenerate_triangles += current.degenerate_triangles;
+            total.unreferenced_vertices += current.unreferenced_vertices;
+            total.non_unit_normals += current.non_unit_normals;
             total
         })
     }
