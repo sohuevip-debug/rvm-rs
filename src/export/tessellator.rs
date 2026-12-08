@@ -1180,6 +1180,8 @@ pub struct FacetGroupPolygonRange {
     pub polygon_index: u32,
     pub first_triangle: u32,
     pub triangle_count: u32,
+    pub first_vertex: u32,
+    pub vertex_count: u32,
     pub contour_count: u32,
 }
 
@@ -1228,6 +1230,7 @@ impl FacetGroup {
 
         for (polygon_index, polygon) in self.polygons.iter().enumerate() {
             let first_triangle = (tri.indices.len() / 3) as u32;
+            let first_vertex = (tri.vertices.len() / 3) as u32;
             match tessellate_polygon(polygon, &mut tri) {
                 PolygonTessellationOutcome::Triangulated(count) => {
                     stats.polygons_triangulated += 1;
@@ -1236,6 +1239,8 @@ impl FacetGroup {
                         polygon_index: polygon_index as u32,
                         first_triangle,
                         triangle_count: count as u32,
+                        first_vertex,
+                        vertex_count: (tri.vertices.len() / 3) as u32 - first_vertex,
                         contour_count: polygon.contours.len() as u32,
                     });
                 }

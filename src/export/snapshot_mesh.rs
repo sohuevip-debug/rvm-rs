@@ -17,8 +17,16 @@ pub struct SnapshotMesh {
     pub indices: Vec<u32>,
     pub tessellation_error: f32,
     pub facet_group_stats: Option<FacetGroupTessellationStats>,
+    /// One entry per vertex. Steiner vertices are still attributed to their containing source polygon.
+    pub vertex_sources: Vec<Option<SnapshotMeshVertexSource>>,
     /// One entry per triangle. None means no exact source-polygon provenance is available.
     pub triangle_sources: Vec<Option<SnapshotMeshTriangleSource>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotMeshVertexSource {
+    pub source_polygon_index: u32,
+    pub source_contour_count: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +52,32 @@ fn expand_polygon_ranges(triangle_count: usize, ranges: &[FacetGroupPolygonRange
     }
     sources
 }
+
+fn expand_vertex_ranges(vertex_count: usize, ranges: &[FacetGroupPolygonRange]) -> (Vec<Option<SnapshotMeshVertexSource>>, bool) {
+    let mut sources = vec![None; vertex_count];
+    let mut valid = true;
+    for range in ranges {
+        let start = range.first_vertex as usize;
+        let end = start.saturating_add(range.vertex_count as usize);
+        if end > vertex_count || start > end {
+            valid = false;
+            continue;
+        }
+        let source = Some(SnapshotMeshVertexSource {
+            source_polygon_index: range.polygon_index,
+            source_contour_count: range.contour_count,
+        });
+        for slot in &mut sources[start..end] {
+            if slot.is_some_and(|existing| existing != source.unwrap()) {
+                valid = false;
+                *slot = None;
+            } else {
+                *slot = source;
+            }
+        }
+    }
+    (sources, valid)
+}
 impl SnapshotMesh {
     pub fn vertex_count(&self) -> usize { self.positions.len() / 3 }
     pub fn triangle_count(&self) -> usize { self.indices.len() / 3 }
@@ -56,6 +90,7 @@ pub enum SnapshotMeshDiagnostic {
     NonFiniteVertexData { geometry: SnapshotGeometryId },
     IndexOutOfRange { geometry: SnapshotGeometryId, index: u32, vertex_count: usize },
     FacetGroupPartial { geometry: SnapshotGeometryId },
+    InvalidProvenanceRange { geometry: SnapshotGeometryId },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -123,6 +158,14 @@ impl SceneSnapshot {
                 });
                 continue;
             }
+            let (vertex_sources, provenance_valid) = if matches!(&geometry.native_kind, GeometryKind::FacetGroup(_)) {
+                expand_vertex_ranges(vertex_count, &polygon_ranges)
+            } else {
+                (vec![None; vertex_count], true)
+            };
+            if !provenance_valid {
+                report.diagnostics.push(SnapshotMeshDiagnostic::InvalidProvenanceRange { geometry: geometry.id });
+            }
             let triangle_sources = if matches!(&geometry.native_kind, GeometryKind::FacetGroup(_)) {
                 expand_polygon_ranges(tri.indices.len() / 3, &polygon_ranges)
             } else {
@@ -132,7 +175,7 @@ impl SceneSnapshot {
             report.triangles_without_source_polygon += triangle_sources.iter().filter(|source| source.is_none()).count();
             report.meshes.push(SnapshotMesh {
                 source_geometry: geometry.id, positions: tri.vertices, normals: tri.normals,
-                triangle_sources, indices: tri.indices, tessellation_error: tri.error, facet_group_stats: facet_stats,
+                vertex_sources, triangle_sources, indices: tri.indices, tessellation_error: tri.error, facet_group_stats: facet_stats,
             });
         }
         report
