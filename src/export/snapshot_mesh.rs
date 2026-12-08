@@ -35,22 +35,32 @@ pub struct SnapshotMeshTriangleSource {
     pub source_contour_count: u32,
 }
 
-fn expand_polygon_ranges(triangle_count: usize, ranges: &[FacetGroupPolygonRange]) -> Vec<Option<SnapshotMeshTriangleSource>> {
+fn expand_polygon_ranges(triangle_count: usize, ranges: &[FacetGroupPolygonRange]) -> (Vec<Option<SnapshotMeshTriangleSource>>, bool) {
     let mut sources = vec![None; triangle_count];
+    let mut valid = true;
     for range in ranges {
         let start = range.first_triangle as usize;
-        let end = start.saturating_add(range.triangle_count as usize).min(triangle_count);
-        if start >= end { continue; }
+        let end = start.saturating_add(range.triangle_count as usize);
+        if start > triangle_count || end > triangle_count || start > end {
+            valid = false;
+            continue;
+        }
         let source = Some(SnapshotMeshTriangleSource {
             source_polygon_index: range.polygon_index,
             source_contour_count: range.contour_count,
         });
         for slot in &mut sources[start..end] {
-            if slot.is_none() { *slot = source; }
-            else if *slot != source { *slot = None; }
+            match *slot {
+                None => *slot = source,
+                Some(existing) if Some(existing) == source => {}
+                Some(_) => {
+                    valid = false;
+                    *slot = None;
+                }
+            }
         }
     }
-    sources
+    (sources, valid)
 }
 
 fn expand_vertex_ranges(vertex_count: usize, ranges: &[FacetGroupPolygonRange]) -> (Vec<Option<SnapshotMeshVertexSource>>, bool) {
@@ -59,7 +69,7 @@ fn expand_vertex_ranges(vertex_count: usize, ranges: &[FacetGroupPolygonRange]) 
     for range in ranges {
         let start = range.first_vertex as usize;
         let end = start.saturating_add(range.vertex_count as usize);
-        if end > vertex_count || start > end {
+        if start > vertex_count || end > vertex_count || start > end {
             valid = false;
             continue;
         }
@@ -68,15 +78,43 @@ fn expand_vertex_ranges(vertex_count: usize, ranges: &[FacetGroupPolygonRange]) 
             source_contour_count: range.contour_count,
         });
         for slot in &mut sources[start..end] {
-            if slot.is_some_and(|existing| existing != source.unwrap()) {
-                valid = false;
-                *slot = None;
-            } else {
-                *slot = source;
+            match *slot {
+                None => *slot = source,
+                Some(existing) if Some(existing) == source => {}
+                Some(_) => {
+                    valid = false;
+                    *slot = None;
+                }
             }
         }
     }
     (sources, valid)
+}
+
+/// Cross-check face provenance against all three indexed vertex provenance records.
+/// A mismatch is downgraded to unknown rather than emitting a false correspondence.
+fn validate_triangle_sources(
+    indices: &[u32],
+    vertex_sources: &[Option<SnapshotMeshVertexSource>],
+    triangle_sources: &mut [Option<SnapshotMeshTriangleSource>],
+) -> bool {
+    let mut valid = true;
+    for (triangle_index, face) in indices.chunks_exact(3).enumerate() {
+        let Some(expected) = triangle_sources.get(triangle_index).copied().flatten() else {
+            continue;
+        };
+        let matches = face.iter().all(|&index| {
+            vertex_sources.get(index as usize).copied().flatten().is_some_and(|source| {
+                source.source_polygon_index == expected.source_polygon_index
+                    && source.source_contour_count == expected.source_contour_count
+            })
+        });
+        if !matches {
+            triangle_sources[triangle_index] = None;
+            valid = false;
+        }
+    }
+    valid
 }
 impl SnapshotMesh {
     pub fn vertex_count(&self) -> usize { self.positions.len() / 3 }
@@ -158,19 +196,23 @@ impl SceneSnapshot {
                 });
                 continue;
             }
-            let (vertex_sources, provenance_valid) = if matches!(&geometry.native_kind, GeometryKind::FacetGroup(_)) {
+            let is_facet_group = matches!(&geometry.native_kind, GeometryKind::FacetGroup(_));
+            let (vertex_sources, vertex_provenance_valid) = if is_facet_group {
                 expand_vertex_ranges(vertex_count, &polygon_ranges)
             } else {
                 (vec![None; vertex_count], true)
             };
-            if !provenance_valid {
-                report.diagnostics.push(SnapshotMeshDiagnostic::InvalidProvenanceRange { geometry: geometry.id });
-            }
-            let triangle_sources = if matches!(&geometry.native_kind, GeometryKind::FacetGroup(_)) {
+            let (mut triangle_sources, triangle_ranges_valid) = if is_facet_group {
                 expand_polygon_ranges(tri.indices.len() / 3, &polygon_ranges)
             } else {
-                vec![None; tri.indices.len() / 3]
+                (vec![None; tri.indices.len() / 3], true)
             };
+            let triangle_vertices_valid = validate_triangle_sources(
+                &tri.indices, &vertex_sources, &mut triangle_sources,
+            );
+            if !vertex_provenance_valid || !triangle_ranges_valid || !triangle_vertices_valid {
+                report.diagnostics.push(SnapshotMeshDiagnostic::InvalidProvenanceRange { geometry: geometry.id });
+            }
             report.triangles_with_source_polygon += triangle_sources.iter().filter(|source| source.is_some()).count();
             report.triangles_without_source_polygon += triangle_sources.iter().filter(|source| source.is_none()).count();
             report.meshes.push(SnapshotMesh {
