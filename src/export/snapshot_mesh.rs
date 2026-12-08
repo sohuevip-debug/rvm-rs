@@ -294,13 +294,49 @@ impl SnapshotMesh {
         let mut boundary_edges = 0;
         let mut non_manifold_edges = 0;
         let mut inconsistent_winding_edges = 0;
-        for (_, (forward, reverse)) in edge_incidence {
+        let mut boundary_adjacency: std::collections::HashMap<u32, Vec<u32>> =
+            std::collections::HashMap::new();
+        for (edge, (forward, reverse)) in edge_incidence {
             let incidence = forward + reverse;
-            if incidence == 1 { boundary_edges += 1; }
+            if incidence == 1 {
+                boundary_edges += 1;
+                boundary_adjacency.entry(edge.0).or_default().push(edge.1);
+                boundary_adjacency.entry(edge.1).or_default().push(edge.0);
+            }
             if incidence > 2 { non_manifold_edges += 1; }
             if incidence == 2 && (forward == 2 || reverse == 2) {
                 inconsistent_winding_edges += 1;
             }
+        }
+        // Boundary topology is an undirected graph of one-face edges.
+        // It uses indexed vertices and never welds coincident positions.
+        let boundary_vertex_count = boundary_adjacency.len();
+        let boundary_branch_vertices = boundary_adjacency.values()
+            .filter(|neighbors| neighbors.len() > 2).count();
+        let mut boundary_visited = std::collections::HashSet::new();
+        let mut boundary_loops = 0usize;
+        let mut boundary_chains = 0usize;
+        for &start in boundary_adjacency.keys() {
+            if !boundary_visited.insert(start) { continue; }
+            let mut stack = vec![start];
+            let mut component_vertices = 0usize;
+            let mut degree_one_vertices = 0usize;
+            let mut has_branch = false;
+            while let Some(vertex) = stack.pop() {
+                component_vertices += 1;
+                if let Some(adjacent) = boundary_adjacency.get(&vertex) {
+                    if adjacent.len() == 1 { degree_one_vertices += 1; }
+                    if adjacent.len() > 2 { has_branch = true; }
+                    for &next in adjacent {
+                        if boundary_visited.insert(next) { stack.push(next); }
+                    }
+                }
+            }
+            let degree_two_only = !has_branch && degree_one_vertices == 0
+                && component_vertices > 0
+                && boundary_adjacency.get(&start).is_some_and(|v| v.len() == 2);
+            if degree_two_only { boundary_loops += 1; }
+            else if !has_branch && degree_one_vertices == 2 { boundary_chains += 1; }
         }
         let mut component_roots = std::collections::HashSet::new();
         let topology_vertex_count = topology_used.iter().filter(|&&used| used).count();
@@ -332,6 +368,10 @@ impl SnapshotMesh {
             connected_components,
             euler_characteristic,
             boundary_edges,
+            boundary_vertex_count,
+            boundary_loops,
+            boundary_chains,
+            boundary_branch_vertices,
             non_manifold_edges,
             inconsistent_winding_edges,
             unreferenced_vertices: referenced.iter().filter(|used| !**used).count(),
@@ -408,6 +448,14 @@ pub struct SnapshotMeshQualitySummary {
     pub euler_characteristic: i64,
     /// Edges referenced by exactly one triangle (open surface boundary).
     pub boundary_edges: usize,
+    /// Distinct indexed vertices incident to at least one boundary edge.
+    pub boundary_vertex_count: usize,
+    /// Connected boundary components in which every vertex has degree two.
+    pub boundary_loops: usize,
+    /// Connected boundary components with exactly two degree-one endpoints and no branches.
+    pub boundary_chains: usize,
+    /// Boundary vertices with degree greater than two.
+    pub boundary_branch_vertices: usize,
     /// Edges referenced by more than two triangles.
     pub non_manifold_edges: usize,
     /// Two incident faces traverse their shared edge in the same direction.
@@ -518,6 +566,10 @@ impl SnapshotMeshReport {
             total.connected_components += current.connected_components;
             total.euler_characteristic = total.euler_characteristic.saturating_add(current.euler_characteristic);
             total.boundary_edges += current.boundary_edges;
+            total.boundary_vertex_count += current.boundary_vertex_count;
+            total.boundary_loops += current.boundary_loops;
+            total.boundary_chains += current.boundary_chains;
+            total.boundary_branch_vertices += current.boundary_branch_vertices;
             total.non_manifold_edges += current.non_manifold_edges;
             total.inconsistent_winding_edges += current.inconsistent_winding_edges;
             total.unreferenced_vertices += current.unreferenced_vertices;
