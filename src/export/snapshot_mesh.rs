@@ -1028,6 +1028,38 @@ mod provenance_regression_tests {
     }
 
     #[test]
+    fn topology_collector_validates_complete_split_edge_coverage() {
+        let complete = vec![
+            FacetGroupContourEdgeProvenance {
+                polygon_index: 0, source_contour_index: 0, source_edge_index: 0,
+                mesh_vertex_from: 0, mesh_vertex_to: 1, source_interval: [0.0, 0.5],
+            },
+            FacetGroupContourEdgeProvenance {
+                polygon_index: 0, source_contour_index: 0, source_edge_index: 0,
+                mesh_vertex_from: 1, mesh_vertex_to: 3, source_interval: [0.5, 1.0],
+            },
+        ];
+        let (edges, valid) = collect_contour_edge_sources_from_topology(
+            &[0, 1, 2, 1, 3, 2], &complete,
+        );
+        assert!(valid);
+        assert_eq!(edges[0].len(), 1);
+        assert_eq!(edges[3].len(), 1);
+
+        let incomplete = vec![
+            complete[0],
+            FacetGroupContourEdgeProvenance {
+                source_interval: [0.6, 1.0],
+                ..complete[1]
+            },
+        ];
+        let (_, valid) = collect_contour_edge_sources_from_topology(
+            &[0, 1, 2, 1, 3, 2], &incomplete,
+        );
+        assert!(!valid);
+    }
+
+    #[test]
     fn source_edge_interval_coverage_accepts_contiguous_split_and_reverse_segments() {
         assert!(source_edge_interval_coverage_is_complete(&[(0.5, 1.0), (0.0, 0.5)]));
         assert!(source_edge_interval_coverage_is_complete(&[(1.0, 0.5), (0.5, 0.0)]));
