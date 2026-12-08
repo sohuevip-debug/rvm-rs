@@ -127,29 +127,44 @@ impl SnapshotMesh {
 
     /// Measure mesh defects without mutating or silently repairing source geometry.
     pub fn quality_summary(&self) -> SnapshotMeshQualitySummary {
+        // Public mesh fields may be edited by callers. Diagnostics must remain safe
+        // even when the arrays no longer satisfy the builder's original invariants.
         let vertex_count = self.vertex_count();
         let mut referenced = vec![false; vertex_count];
-        for &index in &self.indices {
-            if let Some(slot) = referenced.get_mut(index as usize) { *slot = true; }
-        }
-        let degenerate_triangles = self.indices.chunks_exact(3).filter(|face| {
-            let point = |index: u32| {
-                let offset = index as usize * 3;
-                glam::Vec3::new(self.positions[offset], self.positions[offset + 1], self.positions[offset + 2])
-            };
-            let a = point(face[0]);
-            let b = point(face[1]);
-            let c = point(face[2]);
-            (b - a).cross(c - a).length_squared() <= 1.0e-20
+        let out_of_range_indices = self.indices.iter().filter(|&&index| {
+            let valid = (index as usize) < vertex_count;
+            if valid { referenced[index as usize] = true; }
+            !valid
         }).count();
+        let mut degenerate_triangles = 0;
+        for face in self.indices.chunks_exact(3) {
+            let (Some(a), Some(b), Some(c)) = (
+                mesh_position(&self.positions, face[0]),
+                mesh_position(&self.positions, face[1]),
+                mesh_position(&self.positions, face[2]),
+            ) else { continue; };
+            let area2 = (b - a).cross(c - a).length_squared();
+            if area2.is_finite() && area2 <= 1.0e-20 { degenerate_triangles += 1; }
+        }
+        let non_finite_positions = self.positions.iter().filter(|v| !v.is_finite()).count();
+        let non_finite_normals = self.normals.iter().filter(|v| !v.is_finite()).count();
         let non_unit_normals = self.normals.chunks_exact(3).filter(|normal| {
             let n = glam::Vec3::new(normal[0], normal[1], normal[2]);
-            (n.length() - 1.0).abs() > 1.0e-3
+            let length = n.length();
+            length.is_finite() && (length - 1.0).abs() > 1.0e-3
         }).count();
         SnapshotMeshQualitySummary {
             degenerate_triangles,
             unreferenced_vertices: referenced.iter().filter(|used| !**used).count(),
             non_unit_normals,
+            malformed_attribute_lengths: usize::from(self.positions.len() % 3 != 0)
+                + usize::from(self.normals.len() != self.positions.len())
+                + usize::from(self.indices.len() % 3 != 0),
+            out_of_range_indices,
+            non_finite_positions,
+            non_finite_normals,
+            malformed_provenance_lengths: usize::from(self.vertex_sources.len() != vertex_count)
+                + usize::from(self.triangle_sources.len() != self.triangle_count()),
         }
     }
 
@@ -163,16 +178,30 @@ impl SnapshotMesh {
     }
 }
 
+fn mesh_position(positions: &[f32], index: u32) -> Option<glam::Vec3> {
+    let offset = (index as usize).checked_mul(3)?;
+    let values = positions.get(offset..offset.checked_add(3)?)?;
+    Some(glam::Vec3::new(values[0], values[1], values[2]))
+}
+
 /// Non-destructive mesh quality counters. These are observations, not automatic repairs.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SnapshotMeshQualitySummary {
     pub degenerate_triangles: usize,
     pub unreferenced_vertices: usize,
     pub non_unit_normals: usize,
+    pub malformed_attribute_lengths: usize,
+    pub out_of_range_indices: usize,
+    pub non_finite_positions: usize,
+    pub non_finite_normals: usize,
+    pub malformed_provenance_lengths: usize,
 }
 impl SnapshotMeshQualitySummary {
     pub fn is_clean(&self) -> bool {
-        self.degenerate_triangles == 0 && self.unreferenced_vertices == 0 && self.non_unit_normals == 0
+        self.degenerate_triangles == 0 && self.unreferenced_vertices == 0
+            && self.non_unit_normals == 0 && self.malformed_attribute_lengths == 0
+            && self.out_of_range_indices == 0 && self.non_finite_positions == 0
+            && self.non_finite_normals == 0 && self.malformed_provenance_lengths == 0
     }
 }
 
@@ -239,6 +268,11 @@ impl SnapshotMeshReport {
             total.degenerate_triangles += current.degenerate_triangles;
             total.unreferenced_vertices += current.unreferenced_vertices;
             total.non_unit_normals += current.non_unit_normals;
+            total.malformed_attribute_lengths += current.malformed_attribute_lengths;
+            total.out_of_range_indices += current.out_of_range_indices;
+            total.non_finite_positions += current.non_finite_positions;
+            total.non_finite_normals += current.non_finite_normals;
+            total.malformed_provenance_lengths += current.malformed_provenance_lengths;
             total
         })
     }
