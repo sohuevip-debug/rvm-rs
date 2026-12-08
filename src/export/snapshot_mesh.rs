@@ -21,6 +21,10 @@ pub struct SnapshotMesh {
     pub vertex_sources: Vec<Option<SnapshotMeshVertexSource>>,
     /// One entry per triangle. None means no exact source-polygon provenance is available.
     pub triangle_sources: Vec<Option<SnapshotMeshTriangleSource>>,
+    /// Exact coordinate matches back to original contour vertices. Multiple entries
+    /// are retained when CDT merged coincident input vertices into one output vertex.
+    /// Empty lists identify generated/Steiner vertices or unavailable correspondence.
+    pub vertex_source_details: Vec<Vec<SnapshotMeshContourVertexSource>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +37,15 @@ pub struct SnapshotMeshVertexSource {
 pub struct SnapshotMeshTriangleSource {
     pub source_polygon_index: u32,
     pub source_contour_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SnapshotMeshContourVertexSource {
+    pub source_polygon_index: u32,
+    /// Original index in Polygon::contours; invalid contours are not renumbered.
+    pub source_contour_index: u32,
+    /// Original index in Contour::vertices.
+    pub source_vertex_index: u32,
 }
 
 fn expand_polygon_ranges(triangle_count: usize, ranges: &[FacetGroupPolygonRange]) -> (Vec<Option<SnapshotMeshTriangleSource>>, bool) {
@@ -93,6 +106,52 @@ fn expand_vertex_ranges(vertex_count: usize, ranges: &[FacetGroupPolygonRange]) 
 
 /// Cross-check face provenance against all three indexed vertex provenance records.
 /// A mismatch is downgraded to unknown rather than emitting a false correspondence.
+fn collect_contour_vertex_sources(
+    positions: &[f32],
+    vertex_count: usize,
+    ranges: &[FacetGroupPolygonRange],
+    group: &crate::store::geometry::FacetGroup,
+) -> (Vec<Vec<SnapshotMeshContourVertexSource>>, bool) {
+    let mut sources = vec![Vec::new(); vertex_count];
+    let mut valid = true;
+    for range in ranges {
+        let start = range.first_vertex as usize;
+        let end = start.saturating_add(range.vertex_count as usize);
+        if start > vertex_count || end > vertex_count || start > end {
+            valid = false;
+            continue;
+        }
+        let Some(polygon) = group.polygons.get(range.polygon_index as usize) else {
+            valid = false;
+            continue;
+        };
+        for output_index in start..end {
+            let offset = output_index.saturating_mul(3);
+            let Some(output) = positions.get(offset..offset.saturating_add(3)) else {
+                valid = false;
+                continue;
+            };
+            for (contour_index, contour) in polygon.contours.iter().enumerate() {
+                for (vertex_index, point) in contour.vertices.iter().enumerate() {
+                    // Boundary positions are copied from source data by the tessellator.
+                    // Exact equality avoids nearest-point and centroid-based guesses.
+                    if output[0] == point.x && output[1] == point.y && output[2] == point.z {
+                        let source = SnapshotMeshContourVertexSource {
+                            source_polygon_index: range.polygon_index,
+                            source_contour_index: contour_index as u32,
+                            source_vertex_index: vertex_index as u32,
+                        };
+                        if !sources[output_index].contains(&source) {
+                            sources[output_index].push(source);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (sources, valid)
+}
+
 fn validate_triangle_sources(
     indices: &[u32],
     vertex_sources: &[Option<SnapshotMeshVertexSource>],
@@ -164,7 +223,8 @@ impl SnapshotMesh {
             non_finite_positions,
             non_finite_normals,
             malformed_provenance_lengths: usize::from(self.vertex_sources.len() != vertex_count)
-                + usize::from(self.triangle_sources.len() != self.triangle_count()),
+                + usize::from(self.triangle_sources.len() != self.triangle_count())
+                + usize::from(self.vertex_source_details.len() != vertex_count),
         }
     }
 
@@ -174,6 +234,9 @@ impl SnapshotMesh {
             vertices_without_source_polygon: self.vertex_sources.iter().filter(|v| v.is_none()).count(),
             triangles_with_source_polygon: self.triangle_sources.iter().filter(|v| v.is_some()).count(),
             triangles_without_source_polygon: self.triangle_sources.iter().filter(|v| v.is_none()).count(),
+            vertices_with_contour_vertex_sources: self.vertex_source_details.iter().filter(|v| !v.is_empty()).count(),
+            vertices_with_multiple_contour_sources: self.vertex_source_details.iter().filter(|v| v.len() > 1).count(),
+            contour_vertex_source_links: self.vertex_source_details.iter().map(Vec::len).sum(),
         }
     }
 }
@@ -195,6 +258,9 @@ pub struct SnapshotMeshQualitySummary {
     pub non_finite_positions: usize,
     pub non_finite_normals: usize,
     pub malformed_provenance_lengths: usize,
+    pub vertices_with_contour_vertex_sources: usize,
+    pub vertices_with_multiple_contour_sources: usize,
+    pub contour_vertex_source_links: usize,
 }
 impl SnapshotMeshQualitySummary {
     pub fn is_clean(&self) -> bool {
@@ -222,6 +288,12 @@ impl SnapshotMeshProvenanceSummary {
     }
     pub fn is_complete(&self) -> bool {
         self.vertices_without_source_polygon == 0 && self.triangles_without_source_polygon == 0
+    }
+
+    /// True only when every mesh vertex has an exact original contour-vertex match.
+    /// Generated interior/Steiner vertices intentionally make this false.
+    pub fn has_complete_contour_vertex_sources(&self) -> bool {
+        self.vertices_with_contour_vertex_sources == self.vertices_total()
     }
 }
 
@@ -258,6 +330,9 @@ impl SnapshotMeshReport {
             total.vertices_without_source_polygon += current.vertices_without_source_polygon;
             total.triangles_with_source_polygon += current.triangles_with_source_polygon;
             total.triangles_without_source_polygon += current.triangles_without_source_polygon;
+            total.vertices_with_contour_vertex_sources += current.vertices_with_contour_vertex_sources;
+            total.vertices_with_multiple_contour_sources += current.vertices_with_multiple_contour_sources;
+            total.contour_vertex_source_links += current.contour_vertex_source_links;
             total
         })
     }
@@ -337,6 +412,12 @@ impl SceneSnapshot {
             } else {
                 (vec![None; vertex_count], true)
             };
+            let (vertex_source_details, contour_sources_valid) = match &geometry.native_kind {
+                GeometryKind::FacetGroup(group) => collect_contour_vertex_sources(
+                    &tri.vertices, vertex_count, &polygon_ranges, group,
+                ),
+                _ => (vec![Vec::new(); vertex_count], true),
+            };
             let (mut triangle_sources, triangle_ranges_valid) = if is_facet_group {
                 expand_polygon_ranges(tri.indices.len() / 3, &polygon_ranges)
             } else {
@@ -345,14 +426,14 @@ impl SceneSnapshot {
             let triangle_vertices_valid = validate_triangle_sources(
                 &tri.indices, &vertex_sources, &mut triangle_sources,
             );
-            if !vertex_provenance_valid || !triangle_ranges_valid || !triangle_vertices_valid {
+            if !vertex_provenance_valid || !triangle_ranges_valid || !triangle_vertices_valid || !contour_sources_valid {
                 report.diagnostics.push(SnapshotMeshDiagnostic::InvalidProvenanceRange { geometry: geometry.id });
             }
             report.triangles_with_source_polygon += triangle_sources.iter().filter(|source| source.is_some()).count();
             report.triangles_without_source_polygon += triangle_sources.iter().filter(|source| source.is_none()).count();
             report.meshes.push(SnapshotMesh {
                 source_geometry: geometry.id, positions: tri.vertices, normals: tri.normals,
-                vertex_sources, triangle_sources, indices: tri.indices, tessellation_error: tri.error, facet_group_stats: facet_stats,
+                vertex_sources, triangle_sources, vertex_source_details, indices: tri.indices, tessellation_error: tri.error, facet_group_stats: facet_stats,
             });
         }
         report

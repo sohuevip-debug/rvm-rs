@@ -13,7 +13,7 @@ pub use json::JsonExporter;
 pub use obj::{ObjExportOptions, ObjExporter};
 pub use scene_snapshot::{SceneSnapshot, SceneSnapshotExporter, SnapshotGeometryRepresentationKind, SnapshotGeometrySourceRef};
 pub use summary::SceneSnapshotSummary;
-pub use snapshot_mesh::{SnapshotMesh, SnapshotMeshDiagnostic, SnapshotMeshProvenanceSummary, SnapshotMeshQualitySummary, SnapshotMeshReport, SnapshotMeshTriangleSource, SnapshotMeshVertexSource};
+pub use snapshot_mesh::{SnapshotMesh, SnapshotMeshDiagnostic, SnapshotMeshProvenanceSummary, SnapshotMeshQualitySummary, SnapshotMeshReport, SnapshotMeshTriangleSource, SnapshotMeshVertexSource, SnapshotMeshContourVertexSource};
 pub use tessellator::{FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
 
 #[derive(Debug, thiserror::Error)]
