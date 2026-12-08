@@ -1174,6 +1174,15 @@ impl Tessellate for Line {
 
 /// Summary of FacetGroup polygon tessellation. Rejected polygons are counted
 /// by failure stage so callers can diagnose missing facets without logging noise.
+/// Exact triangle interval emitted for one source polygon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FacetGroupPolygonRange {
+    pub polygon_index: u32,
+    pub first_triangle: u32,
+    pub triangle_count: u32,
+    pub contour_count: u32,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FacetGroupTessellationStats {
     pub polygons_total: usize,
@@ -1196,20 +1205,39 @@ impl FacetGroup {
     /// Tessellate this facet group and return per-polygon diagnostics.
     pub fn tessellate_with_stats(
         &self,
+        tolerance: f32,
+        scale: f32,
+    ) -> (Triangulation, FacetGroupTessellationStats) {
+        let (tri, stats, _) = self.tessellate_with_polygon_ranges(tolerance, scale);
+        (tri, stats)
+    }
+
+    /// Tessellate while retaining exact output triangle ranges for each source polygon.
+    /// Polygon indices are snapshot-local positions in FacetGroup::polygons, not file-stable IDs.
+    pub fn tessellate_with_polygon_ranges(
+        &self,
         _tolerance: f32,
         _scale: f32,
-    ) -> (Triangulation, FacetGroupTessellationStats) {
+    ) -> (Triangulation, FacetGroupTessellationStats, Vec<FacetGroupPolygonRange>) {
         let mut tri = Triangulation::new();
         let mut stats = FacetGroupTessellationStats {
             polygons_total: self.polygons.len(),
             ..Default::default()
         };
+        let mut ranges = Vec::with_capacity(self.polygons.len());
 
-        for polygon in &self.polygons {
+        for (polygon_index, polygon) in self.polygons.iter().enumerate() {
+            let first_triangle = (tri.indices.len() / 3) as u32;
             match tessellate_polygon(polygon, &mut tri) {
                 PolygonTessellationOutcome::Triangulated(count) => {
                     stats.polygons_triangulated += 1;
                     stats.triangles_emitted += count;
+                    ranges.push(FacetGroupPolygonRange {
+                        polygon_index: polygon_index as u32,
+                        first_triangle,
+                        triangle_count: count as u32,
+                        contour_count: polygon.contours.len() as u32,
+                    });
                 }
                 PolygonTessellationOutcome::Invalid => stats.polygons_invalid += 1,
                 PolygonTessellationOutcome::Degenerate => stats.polygons_degenerate += 1,
@@ -1224,7 +1252,7 @@ impl FacetGroup {
         }
 
         tri.error = 0.0;
-        (tri, stats)
+        (tri, stats, ranges)
     }
 }
 

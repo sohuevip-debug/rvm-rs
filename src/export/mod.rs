@@ -4,6 +4,7 @@ pub mod json;
 pub mod obj;
 pub mod scene_snapshot;
 pub mod snapshot_mesh;
+pub mod summary;
 pub mod tessellator;
 
 pub use cache::{CacheStats, GeometryCache};
@@ -11,8 +12,10 @@ pub use gltf::{GltfExportOptions, GltfExporter};
 pub use json::JsonExporter;
 pub use obj::{ObjExportOptions, ObjExporter};
 pub use scene_snapshot::{SceneSnapshot, SceneSnapshotExporter};
+pub use summary::SceneSnapshotSummary;
 pub use snapshot_mesh::{SnapshotMesh, SnapshotMeshDiagnostic, SnapshotMeshReport};
-pub use tessellator::{FacetGroupTessellationStats, Tessellate, Triangulation};
+pub use tessellator::{FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
+pub use snapshot_mesh::SnapshotMeshTriangleSource;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {

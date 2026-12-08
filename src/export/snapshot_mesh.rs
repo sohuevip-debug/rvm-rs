@@ -3,7 +3,7 @@
 //! Mesh vertices remain in each geometry's local frame. The original affine
 //! transform, analytic payload and facet contours remain available on the source
 //! SnapshotGeometry, so tessellation never destroys native geometry semantics.
-use crate::export::{FacetGroupTessellationStats, Tessellate, Triangulation};
+use crate::export::{FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
 use crate::store::GeometryKind;
 use super::{SceneSnapshot, SnapshotGeometryId};
 
@@ -17,6 +17,32 @@ pub struct SnapshotMesh {
     pub indices: Vec<u32>,
     pub tessellation_error: f32,
     pub facet_group_stats: Option<FacetGroupTessellationStats>,
+    /// One entry per triangle. None means no exact source-polygon provenance is available.
+    pub triangle_sources: Vec<Option<SnapshotMeshTriangleSource>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SnapshotMeshTriangleSource {
+    pub source_polygon_index: u32,
+    pub source_contour_count: u32,
+}
+
+fn expand_polygon_ranges(triangle_count: usize, ranges: &[FacetGroupPolygonRange]) -> Vec<Option<SnapshotMeshTriangleSource>> {
+    let mut sources = vec![None; triangle_count];
+    for range in ranges {
+        let start = range.first_triangle as usize;
+        let end = start.saturating_add(range.triangle_count as usize).min(triangle_count);
+        if start >= end { continue; }
+        let source = Some(SnapshotMeshTriangleSource {
+            source_polygon_index: range.polygon_index,
+            source_contour_count: range.contour_count,
+        });
+        for slot in &mut sources[start..end] {
+            if slot.is_none() { *slot = source; }
+            else if *slot != source { *slot = None; }
+        }
+    }
+    sources
 }
 impl SnapshotMesh {
     pub fn vertex_count(&self) -> usize { self.positions.len() / 3 }
@@ -39,6 +65,8 @@ pub struct SnapshotMeshReport {
     /// RVM Line records are native axes/annotations, not surface geometry.
     pub line_records_without_surface_mesh: usize,
     pub empty_tessellations: usize,
+    pub triangles_with_source_polygon: usize,
+    pub triangles_without_source_polygon: usize,
 }
 impl SnapshotMeshReport {
     pub fn triangle_count(&self) -> usize { self.meshes.iter().map(SnapshotMesh::triangle_count).sum() }
@@ -57,13 +85,15 @@ impl SceneSnapshot {
         }
         for geometry in &self.geometries {
             let mut facet_stats = None;
+            let mut polygon_ranges = Vec::new();
             let tri = match &geometry.native_kind {
                 GeometryKind::Line(_) => {
                     report.line_records_without_surface_mesh += 1;
                     continue;
                 }
                 GeometryKind::FacetGroup(group) => {
-                    let (tri, stats) = group.tessellate_with_stats(tolerance, scale);
+                    let (tri, stats, ranges) = group.tessellate_with_polygon_ranges(tolerance, scale);
+                    polygon_ranges = ranges;
                     if stats.polygons_invalid > 0 || stats.polygons_degenerate > 0
                         || stats.polygons_vertex_insert_failed > 0
                         || stats.polygons_constraint_conflict > 0 || stats.polygons_without_faces > 0 {
@@ -93,9 +123,16 @@ impl SceneSnapshot {
                 });
                 continue;
             }
+            let triangle_sources = if matches!(&geometry.native_kind, GeometryKind::FacetGroup(_)) {
+                expand_polygon_ranges(tri.indices.len() / 3, &polygon_ranges)
+            } else {
+                vec![None; tri.indices.len() / 3]
+            };
+            report.triangles_with_source_polygon += triangle_sources.iter().filter(|source| source.is_some()).count();
+            report.triangles_without_source_polygon += triangle_sources.iter().filter(|source| source.is_none()).count();
             report.meshes.push(SnapshotMesh {
                 source_geometry: geometry.id, positions: tri.vertices, normals: tri.normals,
-                indices: tri.indices, tessellation_error: tri.error, facet_group_stats: facet_stats,
+                triangle_sources, indices: tri.indices, tessellation_error: tri.error, facet_group_stats: facet_stats,
             });
         }
         report
