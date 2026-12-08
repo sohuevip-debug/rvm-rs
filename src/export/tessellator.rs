@@ -1708,6 +1708,9 @@ fn tessellate_complex_polygon(
             // safe to publish as a successfully tessellated polygon.
             return PolygonTessellationOutcome::Invalid;
         };
+        if ta == tb {
+            return PolygonTessellationOutcome::Invalid;
+        }
         edge_provenance.push(FacetGroupContourEdgeProvenance {
             polygon_index, source_contour_index, source_edge_index,
             mesh_vertex_from, mesh_vertex_to, source_interval: [ta, tb],
