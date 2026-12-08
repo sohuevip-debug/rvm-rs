@@ -42,11 +42,18 @@ pub struct SnapshotMeshTriangleSource {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SnapshotMeshContourEdgeDirection { Same, Reversed }
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SnapshotMeshContourEdgeSource {
     pub source_polygon_index: u32,
     pub source_contour_index: u32,
     /// Original contour edge start vertex; the edge wraps to the next vertex.
     pub source_edge_index: u32,
+    /// Direction of this indexed mesh edge relative to the source contour edge.
+    pub direction: SnapshotMeshContourEdgeDirection,
+    /// Directed mesh-edge endpoint parameters on the source edge, in [0, 1].
+    pub source_interval: [f64; 2],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -58,64 +65,70 @@ pub struct SnapshotMeshContourVertexSource {
     pub source_vertex_index: u32,
 }
 
-type ContourEdgeKey = ((u32, u32, u32), (u32, u32, u32));
-
-fn canonical_contour_edge(a: (u32, u32, u32), b: (u32, u32, u32)) -> ContourEdgeKey {
-    if a <= b { (a, b) } else { (b, a) }
+/// Strict zero-tolerance segment test in the source coordinate domain.
+/// No nearest-point or epsilon-based fallback is permitted.
+fn exact_segment_parameter(a: glam::Vec3, b: glam::Vec3, p: glam::Vec3) -> Option<f64> {
+    let d = [b.x as f64-a.x as f64, b.y as f64-a.y as f64, b.z as f64-a.z as f64];
+    let q = [p.x as f64-a.x as f64, p.y as f64-a.y as f64, p.z as f64-a.z as f64];
+    let cross = [d[1]*q[2]-d[2]*q[1], d[2]*q[0]-d[0]*q[2], d[0]*q[1]-d[1]*q[0]];
+    if cross.iter().any(|value| *value != 0.0) { return None; }
+    let axis = if d[0].abs() >= d[1].abs() && d[0].abs() >= d[2].abs() { 0 }
+        else if d[1].abs() >= d[2].abs() { 1 } else { 2 };
+    if d[axis] == 0.0 { return None; }
+    let parameter = q[axis] / d[axis];
+    (parameter >= 0.0 && parameter <= 1.0).then_some(parameter)
 }
 
-/// Exact endpoint matching attributes original contour segments. Internal CDT
-/// diagonals and edges incident to generated Steiner points remain unattributed.
 fn collect_contour_edge_sources(
-    positions: &[f32],
-    indices: &[u32],
+    positions: &[f32], indices: &[u32],
     triangle_sources: &[Option<SnapshotMeshTriangleSource>],
-    group: &crate::store::geometry::FacetGroup,
+    ranges: &[FacetGroupPolygonRange], group: &crate::store::geometry::FacetGroup,
 ) -> (Vec<Vec<SnapshotMeshContourEdgeSource>>, bool) {
-    let mut source_edges: std::collections::HashMap<ContourEdgeKey, Vec<SnapshotMeshContourEdgeSource>> =
-        std::collections::HashMap::new();
-    for (polygon_index, polygon) in group.polygons.iter().enumerate() {
-        for (contour_index, contour) in polygon.contours.iter().enumerate() {
-            if contour.vertices.len() < 2 { continue; }
-            for edge_index in 0..contour.vertices.len() {
-                let a = contour.vertices[edge_index];
-                let b = contour.vertices[(edge_index + 1) % contour.vertices.len()];
-                if !a.is_finite() || !b.is_finite() { continue; }
-                let ka = contour_position_key(a.x, a.y, a.z);
-                let kb = contour_position_key(b.x, b.y, b.z);
-                if ka == kb { continue; }
-                source_edges.entry(canonical_contour_edge(ka, kb)).or_default().push(
-                    SnapshotMeshContourEdgeSource {
-                        source_polygon_index: polygon_index as u32,
-                        source_contour_index: contour_index as u32,
-                        source_edge_index: edge_index as u32,
-                    }
-                );
-            }
-        }
-    }
     let mut result = vec![Vec::new(); indices.len()];
     let mut valid = true;
     for (triangle_index, face) in indices.chunks_exact(3).enumerate() {
         let Some(source) = triangle_sources.get(triangle_index).copied().flatten() else { continue; };
+        let Some(range) = ranges.iter().find(|range| range.polygon_index == source.source_polygon_index) else {
+            valid = false; continue;
+        };
+        let Some(polygon) = group.polygons.get(source.source_polygon_index as usize) else {
+            valid = false; continue;
+        };
         for local_edge in 0..3 {
             let slot = triangle_index * 3 + local_edge;
-            let (Some(a), Some(b)) = (
+            let (Some(mesh_a), Some(mesh_b)) = (
                 mesh_position(positions, face[local_edge]),
                 mesh_position(positions, face[(local_edge + 1) % 3]),
             ) else { valid = false; continue; };
-            let ka = contour_position_key(a.x, a.y, a.z);
-            let kb = contour_position_key(b.x, b.y, b.z);
-            if ka == kb { continue; }
-            if let Some(matches) = source_edges.get(&canonical_contour_edge(ka, kb)) {
-                result[slot].extend(matches.iter().copied().filter(|edge|
-                    edge.source_polygon_index == source.source_polygon_index));
-                result[slot].sort_unstable();
-                result[slot].dedup();
+            if mesh_a == mesh_b { continue; }
+            for &contour_index in &range.valid_contour_indices {
+                let Some(contour) = polygon.contours.get(contour_index as usize) else {
+                    valid = false; continue;
+                };
+                for edge_index in 0..contour.vertices.len() {
+                    let a=contour.vertices[edge_index];
+                    let b=contour.vertices[(edge_index+1)%contour.vertices.len()];
+                    let (Some(ta),Some(tb))=(exact_segment_parameter(a,b,mesh_a),exact_segment_parameter(a,b,mesh_b)) else { continue; };
+                    if ta==tb { continue; }
+                    result[slot].push(SnapshotMeshContourEdgeSource {
+                        source_polygon_index:source.source_polygon_index,
+                        source_contour_index:contour_index,
+                        source_edge_index:edge_index as u32,
+                        direction:if ta<tb { SnapshotMeshContourEdgeDirection::Same } else { SnapshotMeshContourEdgeDirection::Reversed },
+                        source_interval:[ta,tb],
+                    });
+                }
             }
+            result[slot].sort_by(|a,b| (a.source_polygon_index,a.source_contour_index,a.source_edge_index,a.direction)
+                .cmp(&(b.source_polygon_index,b.source_contour_index,b.source_edge_index,b.direction))
+                .then_with(||a.source_interval[0].total_cmp(&b.source_interval[0]))
+                .then_with(||a.source_interval[1].total_cmp(&b.source_interval[1])));
+            result[slot].dedup_by(|a,b| a.source_polygon_index==b.source_polygon_index
+                && a.source_contour_index==b.source_contour_index && a.source_edge_index==b.source_edge_index
+                && a.direction==b.direction && a.source_interval==b.source_interval);
         }
     }
-    (result, valid)
+    (result,valid)
 }
 
 fn expand_polygon_ranges(triangle_count: usize, ranges: &[FacetGroupPolygonRange]) -> (Vec<Option<SnapshotMeshTriangleSource>>, bool) {
@@ -206,14 +219,15 @@ fn collect_contour_vertex_sources(
             valid = false;
             continue;
         };
-        for (contour_index, contour) in polygon.contours.iter().enumerate() {
+        for &contour_index in &range.valid_contour_indices {
+            let Some(contour) = polygon.contours.get(contour_index as usize) else { valid = false; continue; };
             for (vertex_index, point) in contour.vertices.iter().enumerate() {
                 if !point.x.is_finite() || !point.y.is_finite() || !point.z.is_finite() {
                     continue;
                 }
                 let source = SnapshotMeshContourVertexSource {
                     source_polygon_index: range.polygon_index,
-                    source_contour_index: contour_index as u32,
+                    source_contour_index: contour_index,
                     source_vertex_index: vertex_index as u32,
                 };
                 let entries = source_index.entry(contour_position_key(point.x, point.y, point.z))
@@ -742,7 +756,7 @@ impl SceneSnapshot {
             );
             let (triangle_edge_sources, edge_sources_valid) = match &geometry.native_kind {
                 GeometryKind::FacetGroup(group) => collect_contour_edge_sources(
-                    &tri.vertices, &tri.indices, &triangle_sources, group,
+                    &tri.vertices, &tri.indices, &triangle_sources, &polygon_ranges, group,
                 ),
                 _ => (vec![Vec::new(); tri.indices.len()], true),
             };
@@ -776,4 +790,18 @@ fn tessellate_native(kind: &GeometryKind, tolerance: f32, scale: f32) -> Triangu
         GeometryKind::Line(v) => v.tessellate(tolerance, scale),
         GeometryKind::FacetGroup(v) => v.tessellate(tolerance, scale),
     }
+}
+
+#[cfg(test)]
+mod provenance_regression_tests {
+ use super::*; use glam::Vec3; use crate::store::geometry::{Contour,Polygon};
+ fn contour(points:&[(f32,f32)])->Contour { Contour{vertices:points.iter().map(|&(x,y)|Vec3::new(x,y,0.0)).collect(),normals:Vec::new()} }
+ #[test] fn exact_segment_mapping_accepts_split_subedges_and_rejects_nearby_edges(){let a=Vec3::ZERO;let b=Vec3::new(4.0,0.0,0.0);assert_eq!(exact_segment_parameter(a,b,Vec3::new(1.0,0.0,0.0)),Some(0.25));assert_eq!(exact_segment_parameter(a,b,Vec3::new(1.0,0.001,0.0)),None);assert_eq!(exact_segment_parameter(a,b,Vec3::new(5.0,0.0,0.0)),None);}
+ #[test] fn invalid_contours_are_excluded_without_renumbering(){let group=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(1.0,0.0)]),contour(&[(0.0,0.0),(2.0,0.0),(0.0,2.0)]),Contour{vertices:vec![Vec3::new(f32::NAN,0.0,0.0),Vec3::ZERO,Vec3::X],normals:Vec::new()}]}]};let (_,_,ranges)=group.tessellate_with_polygon_ranges(0.0,1.0);assert_eq!(ranges[0].valid_contour_indices,vec![1]);}
+ #[test] fn triangle_quad_hole_and_internal_edges_have_expected_sources(){let triangle=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(2.0,0.0),(0.0,2.0)])]}]};let (tri,_,ranges)=triangle.tessellate_with_polygon_ranges(0.0,1.0);let ts=vec![Some(SnapshotMeshTriangleSource{source_polygon_index:0,source_contour_count:1});tri.indices.len()/3];let (edges,ok)=collect_contour_edge_sources(&tri.vertices,&tri.indices,&ts,&ranges,&triangle);assert!(ok);assert_eq!(edges.iter().filter(|e|!e.is_empty()).count(),3);
+ let quad=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(2.0,0.0),(2.0,2.0),(0.0,2.0)])]}]};let (tri,_,ranges)=quad.tessellate_with_polygon_ranges(0.0,1.0);let ts=vec![Some(SnapshotMeshTriangleSource{source_polygon_index:0,source_contour_count:1});tri.indices.len()/3];let (edges,ok)=collect_contour_edge_sources(&tri.vertices,&tri.indices,&ts,&ranges,&quad);assert!(ok);assert_eq!(edges.iter().filter(|e|!e.is_empty()).count(),4);assert_eq!(edges.iter().filter(|e|e.is_empty()).count(),2);
+ let hole=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(10.0,0.0),(10.0,10.0),(0.0,10.0)]),contour(&[(2.0,2.0),(2.0,4.0),(4.0,4.0),(4.0,2.0)])]}]};let (tri,_,ranges)=hole.tessellate_with_polygon_ranges(0.0,1.0);let ts=vec![Some(SnapshotMeshTriangleSource{source_polygon_index:0,source_contour_count:2});tri.indices.len()/3];let (edges,ok)=collect_contour_edge_sources(&tri.vertices,&tri.indices,&ts,&ranges,&hole);assert!(ok);assert!(edges.iter().flatten().any(|e|e.source_contour_index==1));assert!(edges.iter().any(Vec::is_empty));}
+ #[test] fn split_source_edge_retains_parameter_interval_and_direction(){let group=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(4.0,0.0),(4.0,2.0),(0.0,2.0)])]}]};let ranges=vec![FacetGroupPolygonRange{polygon_index:0,first_triangle:0,triangle_count:1,first_vertex:0,vertex_count:3,contour_count:1,valid_contour_indices:vec![0]}];let positions=vec![1.0,0.0,0.0,3.0,0.0,0.0,2.0,1.0,0.0];let (edges,ok)=collect_contour_edge_sources(&positions,&[0,1,2],&[Some(SnapshotMeshTriangleSource{source_polygon_index:0,source_contour_count:1})],&ranges,&group);assert!(ok);let source=edges[0].iter().find(|e|e.source_edge_index==0).unwrap();assert_eq!(source.source_interval,[0.25,0.75]);assert_eq!(source.direction,SnapshotMeshContourEdgeDirection::Same);}
+ #[test] fn reversed_mesh_edge_reports_reversed_direction(){let group=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(4.0,0.0),(4.0,2.0),(0.0,2.0)])]}]};let ranges=vec![FacetGroupPolygonRange{polygon_index:0,first_triangle:0,triangle_count:1,first_vertex:0,vertex_count:3,contour_count:1,valid_contour_indices:vec![0]}];let positions=vec![3.0,0.0,0.0,1.0,0.0,0.0,2.0,1.0,0.0];let (edges,ok)=collect_contour_edge_sources(&positions,&[0,1,2],&[Some(SnapshotMeshTriangleSource{source_polygon_index:0,source_contour_count:1})],&ranges,&group);assert!(ok);let source=edges[0].iter().find(|e|e.source_edge_index==0).unwrap();assert_eq!(source.source_interval,[0.75,0.25]);assert_eq!(source.direction,SnapshotMeshContourEdgeDirection::Reversed);}
+ #[test] fn coincident_contour_vertices_keep_all_valid_sources(){let group=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(2.0,0.0),(0.0,2.0)]),contour(&[(0.0,0.0),(1.0,0.0),(0.0,1.0)]),contour(&[(0.0,0.0),(1.0,0.0)])]}]};let (tri,_,ranges)=group.tessellate_with_polygon_ranges(0.0,1.0);let (details,ok)=collect_contour_vertex_sources(&tri.vertices,tri.vertices.len()/3,&ranges,&group);assert!(ok);assert!(details.iter().any(|v|v.iter().any(|s|s.source_contour_index==0)&&v.iter().any(|s|s.source_contour_index==1)));assert!(details.iter().flatten().all(|s|s.source_contour_index!=2));}
 }

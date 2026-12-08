@@ -1175,7 +1175,7 @@ impl Tessellate for Line {
 /// Summary of FacetGroup polygon tessellation. Rejected polygons are counted
 /// by failure stage so callers can diagnose missing facets without logging noise.
 /// Exact triangle interval emitted for one source polygon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FacetGroupPolygonRange {
     pub polygon_index: u32,
     pub first_triangle: u32,
@@ -1183,6 +1183,7 @@ pub struct FacetGroupPolygonRange {
     pub first_vertex: u32,
     pub vertex_count: u32,
     pub contour_count: u32,
+    pub valid_contour_indices: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1231,6 +1232,7 @@ impl FacetGroup {
         for (polygon_index, polygon) in self.polygons.iter().enumerate() {
             let first_triangle = (tri.indices.len() / 3) as u32;
             let first_vertex = (tri.vertices.len() / 3) as u32;
+            let valid_indices = valid_contour_indices(polygon);
             match tessellate_polygon(polygon, &mut tri) {
                 PolygonTessellationOutcome::Triangulated(count) => {
                     stats.polygons_triangulated += 1;
@@ -1242,6 +1244,7 @@ impl FacetGroup {
                         first_vertex,
                         vertex_count: (tri.vertices.len() / 3) as u32 - first_vertex,
                         contour_count: polygon.contours.len() as u32,
+                        valid_contour_indices: valid_indices.iter().map(|&index| index as u32).collect(),
                     });
                 }
                 PolygonTessellationOutcome::Invalid => stats.polygons_invalid += 1,
@@ -1271,6 +1274,12 @@ enum PolygonTessellationOutcome {
     NoFaces,
 }
 
+fn valid_contour_indices(polygon: &Polygon) -> Vec<usize> {
+    polygon.contours.iter().enumerate().filter_map(|(index, contour)| {
+        (contour.vertices.len() >= 3 && contour.vertices.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())).then_some(index)
+    }).collect()
+}
+
 /// Tessellate a single polygon (with possibly multiple contours) into the output Triangulation.
 /// Matches C++ libtess2 behaviour:
 ///   - 1 contour, 3 verts → direct triangle
@@ -1282,16 +1291,8 @@ fn tessellate_polygon(
 ) -> PolygonTessellationOutcome {
     let triangles_before = tri.indices.len() / 3;
     // Skip degenerate contours / validate finite vertex data
-    let valid_contours: Vec<&Contour> = polygon
-        .contours
-        .iter()
-        .filter(|c| {
-            c.vertices.len() >= 3
-                && c.vertices
-                    .iter()
-                    .all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite())
-        })
-        .collect();
+    let valid_indices = valid_contour_indices(polygon);
+    let valid_contours: Vec<&Contour> = valid_indices.iter().map(|&index| &polygon.contours[index]).collect();
 
     if valid_contours.is_empty() {
         return PolygonTessellationOutcome::Invalid;
