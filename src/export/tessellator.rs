@@ -1304,6 +1304,45 @@ impl FacetGroup {
     }
 }
 
+/// Map a projected CDT endpoint onto its original directed source segment.
+/// Returns None for degenerate, non-finite, or out-of-segment parameters.
+fn projected_segment_parameter(
+    from: [f64; 2],
+    to: [f64; 2],
+    point: [f64; 2],
+) -> Option<f64> {
+    let dx = to[0] - from[0];
+    let dy = to[1] - from[1];
+    let denominator = dx * dx + dy * dy;
+    if !denominator.is_finite() || denominator <= 0.0 {
+        return None;
+    }
+    let parameter =
+        ((point[0] - from[0]) * dx + (point[1] - from[1]) * dy) / denominator;
+    (parameter.is_finite() && (0.0..=1.0).contains(&parameter)).then_some(parameter)
+}
+
+#[cfg(test)]
+mod projected_segment_parameter_tests {
+    use super::projected_segment_parameter;
+
+    #[test]
+    fn accepts_endpoints_and_split_subsegments() {
+        let from = [0.0, 0.0];
+        let to = [4.0, 0.0];
+        assert_eq!(projected_segment_parameter(from, to, from), Some(0.0));
+        assert_eq!(projected_segment_parameter(from, to, [1.0, 0.0]), Some(0.25));
+        assert_eq!(projected_segment_parameter(from, to, [4.0, 0.0]), Some(1.0));
+    }
+
+    #[test]
+    fn rejects_degenerate_non_finite_and_out_of_range_inputs() {
+        assert_eq!(projected_segment_parameter([1.0, 1.0], [1.0, 1.0], [1.0, 1.0]), None);
+        assert_eq!(projected_segment_parameter([0.0, 0.0], [4.0, 0.0], [5.0, 0.0]), None);
+        assert_eq!(projected_segment_parameter([0.0, 0.0], [4.0, 0.0], [f64::NAN, 0.0]), None);
+    }
+}
+
 /// Restore aggregate output to the state before a failed polygon.
 fn rollback_polygon_output(
     tri: &mut Triangulation,
@@ -1656,31 +1695,23 @@ fn tessellate_complex_polygon(
         let from_handle = edge.from().fix();
         let to_handle = edge.to().fix();
         let (Some(&mesh_vertex_from), Some(&mesh_vertex_to)) =
-            (handle_to_out.get(&from_handle), handle_to_out.get(&to_handle)) else { continue; };
-        let dx = b[0] - a[0];
-        let dy = b[1] - a[1];
-        let denominator = dx * dx + dy * dy;
-        if !denominator.is_finite() || denominator <= 0.0 {
-            continue;
-        }
-        let parameter = |p: [f64; 2]| {
-            ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / denominator
-        };
+            (handle_to_out.get(&from_handle), handle_to_out.get(&to_handle)) else {
+                return PolygonTessellationOutcome::Invalid;
+            };
         let from_pos = edge.from().position();
         let to_pos = edge.to().position();
-        let ta = parameter([from_pos.x, from_pos.y]);
-        let tb = parameter([to_pos.x, to_pos.y]);
-        // Spade's returned edge handle proves topological constraint membership.
-        // Still reject numerically unrepresentable endpoints rather than clamp
-        // or invent a source parameter outside the original segment.
-        if ta.is_finite() && tb.is_finite()
-            && (0.0..=1.0).contains(&ta) && (0.0..=1.0).contains(&tb)
-            && ta != tb {
-            edge_provenance.push(FacetGroupContourEdgeProvenance {
-                polygon_index, source_contour_index, source_edge_index,
-                mesh_vertex_from, mesh_vertex_to, source_interval: [ta, tb],
-            });
-        }
+        let (Some(ta), Some(tb)) = (
+            projected_segment_parameter(a, b, [from_pos.x, from_pos.y]),
+            projected_segment_parameter(a, b, [to_pos.x, to_pos.y]),
+        ) else {
+            // A constraint edge without a representable source interval is not
+            // safe to publish as a successfully tessellated polygon.
+            return PolygonTessellationOutcome::Invalid;
+        };
+        edge_provenance.push(FacetGroupContourEdgeProvenance {
+            polygon_index, source_contour_index, source_edge_index,
+            mesh_vertex_from, mesh_vertex_to, source_interval: [ta, tb],
+        });
     }
 
     for face in &inner_faces {
