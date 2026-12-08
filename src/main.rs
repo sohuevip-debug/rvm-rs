@@ -1,7 +1,7 @@
 use memmap2::Mmap;
 use rvm_rs::transform::{discard_groups_from_file, flatten_keep_from_file, flatten_regex};
 use rvm_rs::visitor::stats::StatsVisitor;
-use rvm_rs::{parse_att, parse_rvm, parse_rvm_text, traverse, Store};
+use rvm_rs::{parse_att, parse_rvm_auto, traverse, Store};
 use rvm_rs::{GltfExportOptions, GltfExporter, JsonExporter, ObjExportOptions, ObjExporter};
 use std::env;
 use std::fs::File;
@@ -310,14 +310,9 @@ fn parse_optional_bool_flag(inline_value: Option<String>) -> Result<bool, String
 fn parse_rvm_file(path: &str, store: &mut Store) -> Result<(), Box<dyn std::error::Error>> {
     let file = File::open(path)?;
     let mmap = unsafe { Mmap::map(&file)? };
-    // Detect the text dialect ("UKP3d" line format) vs the classic binary
-    // chunk format: binary files begin with four zero-padded tag words, so
-    // byte 0 is NUL; text files begin with the ASCII 'H' of "HEAD".
-    if mmap.first() == Some(&b'H') {
-        parse_rvm_text(&mmap, store)?;
-    } else {
-        parse_rvm(&mmap, store)?;
-    }
+    // Dialect sniffing (including UTF-8 BOM handling) lives in the library
+    // so CLI and library callers share exactly the same behaviour.
+    parse_rvm_auto(&mmap, store)?;
     Ok(())
 }
 

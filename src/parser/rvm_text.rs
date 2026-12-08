@@ -104,6 +104,34 @@ fn read_vec3_line(lines: &mut Lines) -> Result<Vec3, ParseError> {
     Ok(Vec3::new(values[0], values[1], values[2]))
 }
 
+/// Reads 1..=max whitespace-separated f32 values from a single non-empty line.
+/// Unlike `read_params`, this never consumes the following line: PDMS Mk12
+/// text exports write a single-value CNTB flag line, and consuming the next
+/// line as a continuation would swallow the following chunk tag.
+fn read_params_line(lines: &mut Lines, min: usize, max: usize) -> Result<Vec<f32>, ParseError> {
+    let line = lines
+        .next_non_empty()
+        .ok_or(ParseError::UnexpectedEof { offset: 0 })?;
+    let mut values = Vec::with_capacity(max);
+    for token in line.split_whitespace() {
+        if values.len() == max {
+            break;
+        }
+        let value: f32 = token.parse().map_err(|_| {
+            ParseError::AttributeError(format!("invalid number {:?} in {:?}", token, line))
+        })?;
+        values.push(value);
+    }
+    if values.len() < min {
+        return Err(ParseError::AttributeError(format!(
+            "expected at least {min} values on one line, found {} in {:?}",
+            values.len(),
+            line
+        )));
+    }
+    Ok(values)
+}
+
 /// Conservative local bounding box per primitive kind, mirroring the
 /// tessellator's local conventions after `into_rvm_frame`: cylinder/snout
 /// span z -h/2..h/2 with radius in xy, pyramid/dish span z 0..h, a 90-degree
@@ -229,6 +257,9 @@ pub fn parse_rvm_text(input: &[u8], store: &mut Store) -> Result<(), ParseError>
     let geometry_start = store.geometry_count();
     let text = std::str::from_utf8(input)
         .map_err(|_| ParseError::AttributeError("text RVM file is not valid UTF-8".to_string()))?;
+    // Rust's `str::trim()` does not remove the Unicode BOM (U+FEFF), so strip
+    // it here before the line scanner sees the leading "HEAD" tag.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = Lines::new(text);
     let mut colors = HashMap::<u32, u32>::new();
 
@@ -255,6 +286,33 @@ pub fn parse_rvm_text(input: &[u8], store: &mut Store) -> Result<(), ParseError>
         .trim()
         .to_string();
 
+    // PDMS Mk12 text exports insert extra metadata lines (user name,
+    // "Unicode UTF-8", ...) between the date and MODL. The UKP3d dialect has
+    // none. Skip any such line until MODL turns up, but never skip a real
+    // chunk tag so a malformed file still fails loudly.
+    let mut modl_tag = lines
+        .next_non_empty()
+        .ok_or(ParseError::UnexpectedEof { offset: 0 })?;
+    let mut skipped_header = 0usize;
+    while modl_tag.trim() != "MODL" {
+        skipped_header += 1;
+        if skipped_header > 16
+            || matches!(
+                modl_tag.trim(),
+                "CNTB" | "CNTE" | "PRIM" | "OBST" | "INSU" | "COLR" | "END:"
+            )
+        {
+            return Err(ParseError::InvalidChunkHeader {
+                offset: 0,
+                expected: "MODL".to_string(),
+                found: modl_tag.trim().to_string(),
+            });
+        }
+        modl_tag = lines
+            .next_non_empty()
+            .ok_or(ParseError::UnexpectedEof { offset: 0 })?;
+    }
+
     let file_node = FileNode {
         info: store.intern_string(&info),
         note: store.intern_string(""),
@@ -267,17 +325,7 @@ pub fn parse_rvm_text(input: &[u8], store: &mut Store) -> Result<(), ParseError>
     store.set_node_version(file_id, 1);
     store.push_node_context(file_id);
 
-    // ---- MODL ----
-    let modl_tag = lines
-        .next_non_empty()
-        .ok_or(ParseError::UnexpectedEof { offset: 0 })?;
-    if modl_tag.trim() != "MODL" {
-        return Err(ParseError::InvalidChunkHeader {
-            offset: 0,
-            expected: "MODL".to_string(),
-            found: modl_tag.trim().to_string(),
-        });
-    }
+    // ---- MODL (tag already consumed by the header scan above) ----
     let _modl_version_line = lines.next_non_empty();
     let project = lines
         .next_non_empty()
@@ -311,9 +359,13 @@ pub fn parse_rvm_text(input: &[u8], store: &mut Store) -> Result<(), ParseError>
                 // Binary CNTB translations are stored in mm and scaled to
                 // metres on load; the text variant stores mm as well.
                 let translation_mm = read_vec3_line(&mut lines)?;
-                let flags = read_params(&mut lines, 3)?;
+                // UKP3d writes three flag values ("101 0 2"); PDMS Mk12
+                // writes a single material id ("1"). Never let this consume
+                // a following line, or the next chunk tag would be swallowed.
+                let flags = read_params_line(&mut lines, 1, 3)?;
                 let material = flags[0] as u32;
-                let transparency = flags[1] as u32;
+                let transparency = flags.get(1).copied().unwrap_or(0.0) as u32;
+                let third_flag = flags.get(2).copied().unwrap_or(0.0) as u8;
 
                 let group_node = GroupNode {
                     name: store.intern_string(&name),
@@ -326,7 +378,7 @@ pub fn parse_rvm_text(input: &[u8], store: &mut Store) -> Result<(), ParseError>
                     attributes: Vec::new(),
                 };
                 let node_id = store.new_node(NodeKind::Group(group_node));
-                store.set_group_cntb_flags(node_id, [flags[0] as u8, flags[1] as u8, flags[2] as u8, 0]);
+                store.set_group_cntb_flags(node_id, [flags[0] as u8, transparency as u8, third_flag, 0]);
                 store.set_node_version(node_id, 1);
                 store.push_node_context(node_id);
             }
@@ -529,4 +581,30 @@ fn geometry_kind_from_params(kind_id: u32, params: &[f32]) -> Result<GeometryKin
         }),
         _ => return Err(ParseError::InvalidGeometryKind { kind: kind_id }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// PDMS Mk12 text exports: UTF-8 BOM, extra HEAD metadata lines (user,
+    /// encoding), and a single-value CNTB flag line. All three used to break
+    /// parsing (the BOM even routed the file into the binary parser).
+    #[test]
+    fn parses_bom_prefixed_mk12_text() {
+        let text = "\u{feff}HEAD\r\n     1     2\r\nAVEVA PDMS Design Mk12\r\n\r\nTue Jan 27 17:25:46 2026\r\nasus@T174\r\nUnicode UTF-8\r\nMODL\r\n     1     1\r\nXYU\r\n/all\r\nCNTB\r\n     1     2\r\n/GROUP\r\n0 0 0\r\n1\r\nPRIM\r\n     1     1\r\n     8\r\n0 -0.001 0 1.5\r\n-0.001 0 0 10.15\r\n0 0 -0.001 1.575\r\n-16.7 -16.7 -1225\r\n16.7 16.7 1225\r\n100 200\r\nCNTE\r\n     1     1\r\nEND:\r\n     1     1\r\n";
+        let mut store = Store::new();
+        parse_rvm_text(text.as_bytes(), &mut store).expect("BOM-prefixed Mk12 text RVM must parse");
+        assert_eq!(store.geometry_count(), 1);
+        assert!(store.node_count() >= 3, "expected file + model + group nodes");
+    }
+
+    /// The three-value CNTB flag line of the UKP3d dialect must still work.
+    #[test]
+    fn parses_ukp3d_three_value_flags() {
+        let text = "HEAD\r\n 1 1\r\nUKP3d\r\n\r\nSun,04 Oct 2026 14:06:46\r\n\r\nMODL\r\n 1 1\r\nproject\r\n/DESIGN\r\nCNTB\r\n 1 3\r\nSITE\r\n0 0 0\r\n101 0 2\r\nPRIM\r\n 1 1\r\n8\r\n0 0.001 0 18.3572\r\n0.001 0 0 30.8961\r\n-0 0 -0.001 4.2494\r\n18357.25 30896.18 4249.44\r\n18357.25 30896.18 4249.44\r\n150 690.8\r\nCNTE\r\n 1 1\r\nEND:\r\n 1 1\r\n";
+        let mut store = Store::new();
+        parse_rvm_text(text.as_bytes(), &mut store).expect("UKP3d text RVM must parse");
+        assert_eq!(store.geometry_count(), 1);
+    }
 }
