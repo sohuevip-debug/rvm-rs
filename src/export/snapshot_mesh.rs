@@ -950,7 +950,8 @@ mod provenance_regression_tests {
                 && source.source_interval == [0.0, 1.0]));
     }
 
-fn topology_collector_rejects_orphaned_and_unreferenced_provenance() {
+    #[test]
+    fn topology_collector_rejects_orphaned_and_unreferenced_provenance() {
         let orphaned = vec![FacetGroupContourEdgeProvenance {
             polygon_index:0,source_contour_index:0,source_edge_index:0,
             mesh_vertex_from:0,mesh_vertex_to:1,source_interval:[0.0,1.0],
@@ -971,7 +972,8 @@ fn topology_collector_rejects_orphaned_and_unreferenced_provenance() {
         assert!(!valid); assert_eq!(edges.len(),4);
     }
 
-fn topology_collector_rejects_out_of_segment_parameters() {
+ #[test]
+ fn topology_collector_rejects_out_of_segment_parameters() {
   let metadata = vec![FacetGroupContourEdgeProvenance {
    polygon_index: 0, source_contour_index: 0, source_edge_index: 0,
    mesh_vertex_from: 1, mesh_vertex_to: 2, source_interval: [-0.01, 0.5],
