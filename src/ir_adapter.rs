@@ -457,10 +457,11 @@ fn geometry_raw_attributes(geometry: &SnapshotGeometry) -> Vec<RvmRawAttribute> 
     attrs
 }
 
-fn geometry_raw_unsigned(_geometry: &SnapshotGeometry, _field: &str) -> Option<u64> {
-    // Raw opacity is retained by the Store but is not yet surfaced on the
-    // public SnapshotGeometry DTO. Do not infer it from transparency.
-    None
+fn geometry_raw_unsigned(geometry: &SnapshotGeometry, field: &str) -> Option<u64> {
+    match field {
+        "raw_opacity" => geometry.raw_opacity.map(u64::from),
+        _ => None,
+    }
 }
 
 fn geometry_role(role: SnapshotGeometryRole) -> RvmGeometryRole {
