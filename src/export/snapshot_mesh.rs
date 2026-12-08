@@ -106,13 +106,24 @@ fn expand_vertex_ranges(vertex_count: usize, ranges: &[FacetGroupPolygonRange]) 
 
 /// Cross-check face provenance against all three indexed vertex provenance records.
 /// A mismatch is downgraded to unknown rather than emitting a false correspondence.
+fn contour_position_key(x: f32, y: f32, z: f32) -> (u32, u32, u32) {
+    // Normalize signed zero because f32 equality considers +0.0 and -0.0 equal.
+    let bits = |value: f32| if value == 0.0 { 0 } else { value.to_bits() };
+    (bits(x), bits(y), bits(z))
+}
+
 fn collect_contour_vertex_sources(
     positions: &[f32],
     vertex_count: usize,
     ranges: &[FacetGroupPolygonRange],
     group: &crate::store::geometry::FacetGroup,
 ) -> (Vec<Vec<SnapshotMeshContourVertexSource>>, bool) {
-    let mut sources = vec![Vec::new(); vertex_count];
+    use std::collections::HashMap;
+
+    // Index original vertices once. This avoids an O(mesh_vertices × source_vertices)
+    // nested scan on large RVM facet groups while preserving every coincident source.
+    let mut source_index: HashMap<(u32, u32, u32), Vec<SnapshotMeshContourVertexSource>> =
+        HashMap::new();
     let mut valid = true;
     for range in ranges {
         let start = range.first_vertex as usize;
@@ -125,28 +136,37 @@ fn collect_contour_vertex_sources(
             valid = false;
             continue;
         };
-        for output_index in start..end {
-            let offset = output_index.saturating_mul(3);
-            let Some(output) = positions.get(offset..offset.saturating_add(3)) else {
-                valid = false;
-                continue;
-            };
-            for (contour_index, contour) in polygon.contours.iter().enumerate() {
-                for (vertex_index, point) in contour.vertices.iter().enumerate() {
-                    // Boundary positions are copied from source data by the tessellator.
-                    // Exact equality avoids nearest-point and centroid-based guesses.
-                    if output[0] == point.x && output[1] == point.y && output[2] == point.z {
-                        let source = SnapshotMeshContourVertexSource {
-                            source_polygon_index: range.polygon_index,
-                            source_contour_index: contour_index as u32,
-                            source_vertex_index: vertex_index as u32,
-                        };
-                        if !sources[output_index].contains(&source) {
-                            sources[output_index].push(source);
-                        }
-                    }
+        for (contour_index, contour) in polygon.contours.iter().enumerate() {
+            for (vertex_index, point) in contour.vertices.iter().enumerate() {
+                if !point.x.is_finite() || !point.y.is_finite() || !point.z.is_finite() {
+                    continue;
+                }
+                let source = SnapshotMeshContourVertexSource {
+                    source_polygon_index: range.polygon_index,
+                    source_contour_index: contour_index as u32,
+                    source_vertex_index: vertex_index as u32,
+                };
+                let entries = source_index.entry(contour_position_key(point.x, point.y, point.z))
+                    .or_default();
+                if !entries.contains(&source) {
+                    entries.push(source);
                 }
             }
+        }
+    }
+
+    let mut sources = vec![Vec::new(); vertex_count];
+    for output_index in 0..vertex_count {
+        let offset = match output_index.checked_mul(3) {
+            Some(offset) => offset,
+            None => { valid = false; continue; }
+        };
+        let Some(output) = positions.get(offset..offset.saturating_add(3)) else {
+            valid = false;
+            continue;
+        };
+        if let Some(matches) = source_index.get(&contour_position_key(output[0], output[1], output[2])) {
+            sources[output_index].extend_from_slice(matches);
         }
     }
     (sources, valid)
