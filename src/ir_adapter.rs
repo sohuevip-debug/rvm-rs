@@ -301,8 +301,11 @@ fn snapshot_to_normalized(
                         meshes.push(mesh_record(geometry, mesh, geometry_material_key, geometry_attrs));
                     } else {
                         raw_attributes.extend(geometry_attrs);
+                        // SnapshotGeometry preserves the decoded native kind and
+                        // parameters, but not the original byte slice for this record.
+                        // Do not label a Debug rendering as raw source payload.
                         raw_attributes.push(raw_string(
-                            &format!("geometry[{}].native_payload", geometry.id.0),
+                            &format!("geometry[{}].native_geometry_debug", geometry.id.0),
                             &format!("{:?}", geometry.native_kind),
                             "GEOMETRY",
                             None,
@@ -310,7 +313,7 @@ fn snapshot_to_normalized(
                         ));
                         raw_attributes.push(raw_string(
                             &format!("geometry[{}].tessellation_status", geometry.id.0),
-                            "No triangle mesh was emitted; native payload retained",
+                            "No triangle mesh was emitted; decoded native geometry metadata retained; raw source bytes unavailable from SceneSnapshot",
                             "IR_ADAPTER",
                             None,
                             None,
