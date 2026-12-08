@@ -5,10 +5,10 @@ edition = "2021"
 
 [features]
 default = []
-cad-ir-adapter = ["dep:mycad-ir"]
+cad-ir-adapter = ["dep:cad-ir"]
 
 [dependencies]
-mycad-ir = { package = "cad-ir", git = "https://github.com/sohuevip-debug/cad-IR", branch = "main", optional = true }
+cad-ir = { git = "https://github.com/sohuevip-debug/cad-IR", branch = "main", optional = true }
 glam = "0.30"
 nom = "8.0"
 memmap2 = "0.9"
