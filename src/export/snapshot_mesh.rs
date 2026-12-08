@@ -803,5 +803,27 @@ mod provenance_regression_tests {
  let hole=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(10.0,0.0),(10.0,10.0),(0.0,10.0)]),contour(&[(2.0,2.0),(2.0,4.0),(4.0,4.0),(4.0,2.0)])]}]};let (tri,_,ranges)=hole.tessellate_with_polygon_ranges(0.0,1.0);let ts=vec![Some(SnapshotMeshTriangleSource{source_polygon_index:0,source_contour_count:2});tri.indices.len()/3];let (edges,ok)=collect_contour_edge_sources(&tri.vertices,&tri.indices,&ts,&ranges,&hole);assert!(ok);assert!(edges.iter().flatten().any(|e|e.source_contour_index==1));assert!(edges.iter().any(Vec::is_empty));}
  #[test] fn split_source_edge_retains_parameter_interval_and_direction(){let group=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(4.0,0.0),(4.0,2.0),(0.0,2.0)])]}]};let ranges=vec![FacetGroupPolygonRange{polygon_index:0,first_triangle:0,triangle_count:1,first_vertex:0,vertex_count:3,contour_count:1,valid_contour_indices:vec![0]}];let positions=vec![1.0,0.0,0.0,3.0,0.0,0.0,2.0,1.0,0.0];let (edges,ok)=collect_contour_edge_sources(&positions,&[0,1,2],&[Some(SnapshotMeshTriangleSource{source_polygon_index:0,source_contour_count:1})],&ranges,&group);assert!(ok);let source=edges[0].iter().find(|e|e.source_edge_index==0).unwrap();assert_eq!(source.source_interval,[0.25,0.75]);assert_eq!(source.direction,SnapshotMeshContourEdgeDirection::Same);}
  #[test] fn reversed_mesh_edge_reports_reversed_direction(){let group=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(4.0,0.0),(4.0,2.0),(0.0,2.0)])]}]};let ranges=vec![FacetGroupPolygonRange{polygon_index:0,first_triangle:0,triangle_count:1,first_vertex:0,vertex_count:3,contour_count:1,valid_contour_indices:vec![0]}];let positions=vec![3.0,0.0,0.0,1.0,0.0,0.0,2.0,1.0,0.0];let (edges,ok)=collect_contour_edge_sources(&positions,&[0,1,2],&[Some(SnapshotMeshTriangleSource{source_polygon_index:0,source_contour_count:1})],&ranges,&group);assert!(ok);let source=edges[0].iter().find(|e|e.source_edge_index==0).unwrap();assert_eq!(source.source_interval,[0.75,0.25]);assert_eq!(source.direction,SnapshotMeshContourEdgeDirection::Reversed);}
+
+ #[test] fn oblique_source_edges_map_exact_subsegments_without_tolerance(){
+  let a=Vec3::new(-2.0,1.0,3.0); let b=Vec3::new(6.0,5.0,3.0);
+  assert_eq!(exact_segment_parameter(a,b,Vec3::new(0.0,2.0,3.0)),Some(0.25));
+  assert_eq!(exact_segment_parameter(a,b,Vec3::new(4.0,4.0,3.0)),Some(0.75));
+  assert_eq!(exact_segment_parameter(a,b,Vec3::new(4.0,4.0001,3.0)),None);
+  assert_eq!(exact_segment_parameter(a,a,a),None);
+ }
+ #[test] fn coincident_source_edges_preserve_each_source_identity(){
+  let group=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![
+   contour(&[(0.0,0.0),(4.0,0.0),(4.0,2.0),(0.0,2.0)]),
+   contour(&[(0.0,0.0),(4.0,0.0),(4.0,-2.0),(0.0,-2.0)])
+  ]}]};
+  let ranges=vec![FacetGroupPolygonRange{polygon_index:0,first_triangle:0,triangle_count:1,first_vertex:0,vertex_count:3,contour_count:2,valid_contour_indices:vec![0,1]}];
+  let positions=vec![1.0,0.0,0.0,3.0,0.0,0.0,2.0,1.0,0.0];
+  let (edges,ok)=collect_contour_edge_sources(&positions,&[0,1,2],
+   &[Some(SnapshotMeshTriangleSource{source_polygon_index:0,source_contour_count:2})],&ranges,&group);
+  assert!(ok);
+  let sources=&edges[0];
+  assert!(sources.iter().any(|e|e.source_contour_index==0 && e.source_edge_index==0));
+  assert!(sources.iter().any(|e|e.source_contour_index==1 && e.source_edge_index==0));
+ }
  #[test] fn coincident_contour_vertices_keep_all_valid_sources(){let group=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(2.0,0.0),(0.0,2.0)]),contour(&[(0.0,0.0),(1.0,0.0),(0.0,1.0)]),contour(&[(0.0,0.0),(1.0,0.0)])]}]};let ranges=vec![FacetGroupPolygonRange{polygon_index:0,first_triangle:0,triangle_count:1,first_vertex:0,vertex_count:1,contour_count:3,valid_contour_indices:vec![0,1]}];let (details,ok)=collect_contour_vertex_sources(&[0.0,0.0,0.0],1,&ranges,&group);assert!(ok);assert_eq!(details[0].len(),2);assert!(details[0].iter().any(|v|v.source_contour_index==0));assert!(details[0].iter().any(|v|v.source_contour_index==1));}
 }
