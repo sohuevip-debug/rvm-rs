@@ -300,6 +300,7 @@ fn snapshot_to_normalized(
                     if let Some(mesh) = mesh_by_geometry.get(&geometry.id.0) {
                         meshes.push(mesh_record(geometry, mesh, geometry_material_key, geometry_attrs));
                     } else {
+                        raw_attributes.extend(geometry_attrs);
                         raw_attributes.push(raw_string(
                             &format!("geometry[{}].native_payload", geometry.id.0),
                             &format!("{:?}", geometry.native_kind),
