@@ -988,16 +988,30 @@ mod provenance_regression_tests {
         assert!(!valid); assert_eq!(edges.len(),4);
     }
 
- #[test]
- fn topology_collector_rejects_out_of_segment_parameters() {
-  let metadata = vec![FacetGroupContourEdgeProvenance {
-   polygon_index: 0, source_contour_index: 0, source_edge_index: 0,
-   mesh_vertex_from: 1, mesh_vertex_to: 2, source_interval: [-0.01, 0.5],
-  }];
-  let (edges, valid) = collect_contour_edge_sources_from_topology(&[1, 2, 3], &metadata);
-  assert!(!valid);
-  assert!(edges.iter().all(Vec::is_empty));
- }
+    #[test]
+    fn topology_collector_rejects_invalid_source_intervals() {
+        let invalid_intervals = [
+            [-0.01, 0.5],
+            [0.0, 1.01],
+            [0.5, 0.5],
+            [f64::NAN, 0.5],
+            [0.0, f64::INFINITY],
+        ];
+        for interval in invalid_intervals {
+            let metadata = vec![FacetGroupContourEdgeProvenance {
+                polygon_index: 0,
+                source_contour_index: 0,
+                source_edge_index: 0,
+                mesh_vertex_from: 1,
+                mesh_vertex_to: 2,
+                source_interval: interval,
+            }];
+            let (edges, valid) =
+                collect_contour_edge_sources_from_topology(&[1, 2, 3], &metadata);
+            assert!(!valid, "interval must be rejected: {interval:?}");
+            assert!(edges.iter().all(Vec::is_empty));
+        }
+    }
 
  fn assert_tessellated_edge_metadata_matches_triangles(
   group: &crate::store::geometry::FacetGroup,
