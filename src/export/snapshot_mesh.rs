@@ -3,7 +3,7 @@
 //! Mesh vertices remain in each geometry's local frame. The original affine
 //! transform, analytic payload and facet contours remain available on the source
 //! SnapshotGeometry, so tessellation never destroys native geometry semantics.
-use crate::export::{FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
+use crate::export::{FacetGroupContourEdgeProvenance, FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
 use crate::store::GeometryKind;
 use super::{SceneSnapshot, SnapshotGeometryId, SnapshotGeometrySourceRef};
 
@@ -77,6 +77,55 @@ fn exact_segment_parameter(a: glam::Vec3, b: glam::Vec3, p: glam::Vec3) -> Optio
     if d[axis] == 0.0 { return None; }
     let parameter = q[axis] / d[axis];
     (parameter >= 0.0 && parameter <= 1.0).then_some(parameter)
+}
+
+/// Build per-triangle-edge provenance from output vertex identities emitted by
+/// the tessellator. This avoids re-identifying CDT edges by comparing rounded 3D
+/// coordinates after projection and f32 mesh emission.
+fn collect_contour_edge_sources_from_topology(
+    indices: &[u32],
+    provenance: &[FacetGroupContourEdgeProvenance],
+) -> (Vec<Vec<SnapshotMeshContourEdgeSource>>, bool) {
+    let mut result = vec![Vec::new(); indices.len()];
+    let mut valid = true;
+    for (triangle_index, face) in indices.chunks_exact(3).enumerate() {
+        for local_edge in 0..3 {
+            let slot = triangle_index * 3 + local_edge;
+            let from = face[local_edge];
+            let to = face[(local_edge + 1) % 3];
+            for source in provenance {
+                let (direction, interval) = if source.mesh_vertex_from == from
+                    && source.mesh_vertex_to == to {
+                    (SnapshotMeshContourEdgeDirection::Same, source.source_interval)
+                } else if source.mesh_vertex_from == to && source.mesh_vertex_to == from {
+                    (SnapshotMeshContourEdgeDirection::Reversed,
+                     [source.source_interval[1], source.source_interval[0]])
+                } else {
+                    continue;
+                };
+                if !interval[0].is_finite() || !interval[1].is_finite()
+                    || interval[0] == interval[1] {
+                    valid = false;
+                    continue;
+                }
+                result[slot].push(SnapshotMeshContourEdgeSource {
+                    source_polygon_index: source.polygon_index,
+                    source_contour_index: source.source_contour_index,
+                    source_edge_index: source.source_edge_index,
+                    direction,
+                    source_interval: interval,
+                });
+            }
+            result[slot].sort_by(|a,b| (a.source_polygon_index,a.source_contour_index,a.source_edge_index,a.direction)
+                .cmp(&(b.source_polygon_index,b.source_contour_index,b.source_edge_index,b.direction))
+                .then_with(||a.source_interval[0].total_cmp(&b.source_interval[0]))
+                .then_with(||a.source_interval[1].total_cmp(&b.source_interval[1])));
+            result[slot].dedup_by(|a,b| a.source_polygon_index==b.source_polygon_index
+                && a.source_contour_index==b.source_contour_index && a.source_edge_index==b.source_edge_index
+                && a.direction==b.direction && a.source_interval==b.source_interval);
+        }
+    }
+    (result, valid)
 }
 
 fn collect_contour_edge_sources(
@@ -697,14 +746,17 @@ impl SceneSnapshot {
         for geometry in &self.geometries {
             let mut facet_stats = None;
             let mut polygon_ranges = Vec::new();
+            let mut contour_edge_provenance = Vec::new();
             let tri = match &geometry.native_kind {
                 GeometryKind::Line(_) => {
                     report.line_records_without_surface_mesh += 1;
                     continue;
                 }
                 GeometryKind::FacetGroup(group) => {
-                    let (tri, stats, ranges) = group.tessellate_with_polygon_ranges(tolerance, scale);
+                    let (tri, stats, ranges, edge_provenance) =
+                        group.tessellate_with_polygon_ranges_and_edge_provenance(tolerance, scale);
                     polygon_ranges = ranges;
+                    contour_edge_provenance = edge_provenance;
                     if stats.polygons_invalid > 0 || stats.polygons_degenerate > 0
                         || stats.polygons_vertex_insert_failed > 0
                         || stats.polygons_constraint_conflict > 0 || stats.polygons_without_faces > 0 {
@@ -755,8 +807,8 @@ impl SceneSnapshot {
                 &tri.indices, &vertex_sources, &mut triangle_sources,
             );
             let (triangle_edge_sources, edge_sources_valid) = match &geometry.native_kind {
-                GeometryKind::FacetGroup(group) => collect_contour_edge_sources(
-                    &tri.vertices, &tri.indices, &triangle_sources, &polygon_ranges, group,
+                GeometryKind::FacetGroup(_) => collect_contour_edge_sources_from_topology(
+                    &tri.indices, &contour_edge_provenance,
                 ),
                 _ => (vec![Vec::new(); tri.indices.len()], true),
             };

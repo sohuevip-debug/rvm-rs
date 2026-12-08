@@ -1175,6 +1175,18 @@ impl Tessellate for Line {
 /// Summary of FacetGroup polygon tessellation. Rejected polygons are counted
 /// by failure stage so callers can diagnose missing facets without logging noise.
 /// Exact triangle interval emitted for one source polygon.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FacetGroupContourEdgeProvenance {
+    pub polygon_index: u32,
+    pub source_contour_index: u32,
+    pub source_edge_index: u32,
+    /// Directed output mesh vertex pair returned by the CDT topology.
+    pub mesh_vertex_from: u32,
+    pub mesh_vertex_to: u32,
+    /// Parameters of the directed output edge on the source contour edge.
+    pub source_interval: [f64; 2],
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FacetGroupPolygonRange {
     pub polygon_index: u32,
@@ -1219,10 +1231,23 @@ impl FacetGroup {
     /// Polygon indices are snapshot-local positions in FacetGroup::polygons, not file-stable IDs.
     pub fn tessellate_with_polygon_ranges(
         &self,
+        tolerance: f32,
+        scale: f32,
+    ) -> (Triangulation, FacetGroupTessellationStats, Vec<FacetGroupPolygonRange>) {
+        let (tri, stats, ranges, _) =
+            self.tessellate_with_polygon_ranges_and_edge_provenance(tolerance, scale);
+        (tri, stats, ranges)
+    }
+
+    /// Tessellate while preserving boundary-edge provenance from the topology
+    /// operation that created each output edge. The legacy range API remains intact.
+    pub fn tessellate_with_polygon_ranges_and_edge_provenance(
+        &self,
         _tolerance: f32,
         _scale: f32,
-    ) -> (Triangulation, FacetGroupTessellationStats, Vec<FacetGroupPolygonRange>) {
+    ) -> (Triangulation, FacetGroupTessellationStats, Vec<FacetGroupPolygonRange>, Vec<FacetGroupContourEdgeProvenance>) {
         let mut tri = Triangulation::new();
+        let mut edge_provenance = Vec::new();
         let mut stats = FacetGroupTessellationStats {
             polygons_total: self.polygons.len(),
             ..Default::default()
@@ -1233,7 +1258,7 @@ impl FacetGroup {
             let first_triangle = (tri.indices.len() / 3) as u32;
             let first_vertex = (tri.vertices.len() / 3) as u32;
             let valid_indices = valid_contour_indices(polygon);
-            match tessellate_polygon(polygon, &mut tri) {
+            match tessellate_polygon(polygon, polygon_index as u32, &mut tri, &mut edge_provenance) {
                 PolygonTessellationOutcome::Triangulated(count) => {
                     stats.polygons_triangulated += 1;
                     stats.triangles_emitted += count;
@@ -1260,7 +1285,7 @@ impl FacetGroup {
         }
 
         tri.error = 0.0;
-        (tri, stats, ranges)
+        (tri, stats, ranges, edge_provenance)
     }
 }
 
@@ -1287,7 +1312,9 @@ fn valid_contour_indices(polygon: &Polygon) -> Vec<usize> {
 ///   - otherwise → spade CDT with inside/outside flood-fill
 fn tessellate_polygon(
     polygon: &Polygon,
+    polygon_index: u32,
     tri: &mut Triangulation,
+    edge_provenance: &mut Vec<FacetGroupContourEdgeProvenance>,
 ) -> PolygonTessellationOutcome {
     let triangles_before = tri.indices.len() / 3;
     // Skip degenerate contours / validate finite vertex data
@@ -1307,16 +1334,36 @@ fn tessellate_polygon(
     if valid_contours.len() == 1 {
         let cont = valid_contours[0];
         if cont.vertices.len() == 3 {
+            let first_vertex = (tri.vertices.len() / 3) as u32;
             tessellate_triangle(cont, tri);
+            for edge in 0..3 {
+                edge_provenance.push(FacetGroupContourEdgeProvenance {
+                    polygon_index, source_contour_index: valid_indices[0] as u32,
+                    source_edge_index: edge as u32,
+                    mesh_vertex_from: first_vertex + edge as u32,
+                    mesh_vertex_to: first_vertex + ((edge + 1) % 3) as u32,
+                    source_interval: [0.0, 1.0],
+                });
+            }
             return PolygonTessellationOutcome::Triangulated(tri.indices.len() / 3 - triangles_before);
         }
         if cont.vertices.len() == 4 {
+            let first_vertex = (tri.vertices.len() / 3) as u32;
             tessellate_quad(cont, tri);
+            for edge in 0..4 {
+                edge_provenance.push(FacetGroupContourEdgeProvenance {
+                    polygon_index, source_contour_index: valid_indices[0] as u32,
+                    source_edge_index: edge as u32,
+                    mesh_vertex_from: first_vertex + edge as u32,
+                    mesh_vertex_to: first_vertex + ((edge + 1) % 4) as u32,
+                    source_interval: [0.0, 1.0],
+                });
+            }
             return PolygonTessellationOutcome::Triangulated(tri.indices.len() / 3 - triangles_before);
         }
     }
 
-    tessellate_complex_polygon(&valid_contours, tri, triangles_before)
+    tessellate_complex_polygon(&valid_contours, &valid_indices, polygon_index, tri, triangles_before, edge_provenance)
 }
 
 fn normal_for_vertex(cont: &Contour, idx: usize, fallback: Vec3) -> Vec3 {
@@ -1380,8 +1427,11 @@ fn tessellate_quad(cont: &Contour, tri: &mut Triangulation) {
 /// inside/outside faces (WINDING_ODD semantics, matching libtess2).
 fn tessellate_complex_polygon(
     contours: &[&Contour],
+    original_contour_indices: &[usize],
+    polygon_index: u32,
     tri: &mut Triangulation,
     triangles_before: usize,
+    edge_provenance: &mut Vec<FacetGroupContourEdgeProvenance>,
 ) -> PolygonTessellationOutcome {
     use spade::{ConstrainedDelaunayTriangulation, Point2, Triangulation as SpadeTriangulation};
 
@@ -1458,8 +1508,12 @@ fn tessellate_complex_polygon(
         }
     }
 
+    // Keep the exact directed edge handles returned by Spade. These handles
+    // are the authoritative topological link between a source segment and its
+    // (possibly split) output sub-edges; no world-space nearest-point lookup.
+    let mut source_constraint_edges = Vec::new();
     // Add constraint edges along each contour
-    for range in &contour_ranges {
+    for (contour_slot, range) in contour_ranges.iter().enumerate() {
         let n = range.len();
         if n < 3 {
             continue;
@@ -1473,8 +1527,18 @@ fn tessellate_complex_polygon(
                 // with an existing constraint. Do not emit triangles from a
                 // partially constrained polygon because centroid-only
                 // classification cannot prevent boundary-crossing triangles.
-                if cdt.try_add_constraint(from, to).is_empty() {
+                let created_edges = cdt.try_add_constraint(from, to);
+                if created_edges.is_empty() {
                     return PolygonTessellationOutcome::ConstraintConflict;
+                }
+                for edge_handle in created_edges {
+                    source_constraint_edges.push((
+                        edge_handle,
+                        original_contour_indices[contour_slot] as u32,
+                        i as u32,
+                        pts_2d[range.start + i],
+                        pts_2d[range.start + (i + 1) % n],
+                    ));
                 }
             }
         }
@@ -1524,6 +1588,34 @@ fn tessellate_complex_polygon(
             let pos_3d = center + u_axis * (p.x as f32) + v_axis * (p.y as f32);
             tri.add_vertex(pos_3d, poly_normal)
         });
+    }
+
+    // Convert Spade's returned directed handles directly to output vertex IDs.
+    // Parameters are measured in the exact 2D projection domain used by CDT.
+    for (edge_handle, source_contour_index, source_edge_index, a, b) in source_constraint_edges {
+        let edge = cdt.directed_edge(edge_handle);
+        let from_handle = edge.from().fix();
+        let to_handle = edge.to().fix();
+        let (Some(&mesh_vertex_from), Some(&mesh_vertex_to)) =
+            (handle_to_out.get(&from_handle), handle_to_out.get(&to_handle)) else { continue; };
+        let parameter = |p: [f64; 2]| {
+            let dx = b[0] - a[0];
+            let dy = b[1] - a[1];
+            let denominator = dx * dx + dy * dy;
+            if denominator == 0.0 { 0.0 } else {
+                ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / denominator
+            }
+        };
+        let from_pos = edge.from().position();
+        let to_pos = edge.to().position();
+        let ta = parameter([from_pos.x, from_pos.y]);
+        let tb = parameter([to_pos.x, to_pos.y]);
+        if ta.is_finite() && tb.is_finite() && ta != tb {
+            edge_provenance.push(FacetGroupContourEdgeProvenance {
+                polygon_index, source_contour_index, source_edge_index,
+                mesh_vertex_from, mesh_vertex_to, source_interval: [ta, tb],
+            });
+        }
     }
 
     for face in &inner_faces {

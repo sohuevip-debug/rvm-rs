@@ -14,7 +14,7 @@ pub use obj::{ObjExportOptions, ObjExporter};
 pub use scene_snapshot::{SceneSnapshot, SceneSnapshotExporter, SnapshotGeometryId, SnapshotGeometryRepresentationKind, SnapshotGeometryRole, SnapshotGeometrySourceRef, SnapshotNodeKind};
 pub use summary::SceneSnapshotSummary;
 pub use snapshot_mesh::{SnapshotMesh, SnapshotMeshDiagnostic, SnapshotMeshProvenanceSummary, SnapshotMeshQualitySummary, SnapshotMeshReport, SnapshotMeshTriangleSource, SnapshotMeshVertexSource, SnapshotMeshContourVertexSource};
-pub use tessellator::{FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
+pub use tessellator::{FacetGroupContourEdgeProvenance, FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
