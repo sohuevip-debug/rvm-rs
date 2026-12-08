@@ -105,6 +105,8 @@ fn collect_contour_edge_sources_from_topology(
                     continue;
                 };
                 if !interval[0].is_finite() || !interval[1].is_finite()
+                    || !(0.0..=1.0).contains(&interval[0])
+                    || !(0.0..=1.0).contains(&interval[1])
                     || interval[0] == interval[1] {
                     valid = false;
                     continue;
@@ -848,7 +850,69 @@ fn tessellate_native(kind: &GeometryKind, tolerance: f32, scale: f32) -> Triangu
 
 #[cfg(test)]
 mod provenance_regression_tests {
- use super::*; use glam::Vec3; use crate::store::geometry::{Contour,Polygon};
+ use super::*;
+ #[test]
+ fn topology_collector_rejects_out_of_segment_parameters() {
+  let metadata = vec![FacetGroupContourEdgeProvenance {
+   polygon_index: 0, source_contour_index: 0, source_edge_index: 0,
+   mesh_vertex_from: 1, mesh_vertex_to: 2, source_interval: [-0.01, 0.5],
+  }];
+  let (edges, valid) = collect_contour_edge_sources_from_topology(&[1, 2, 3], &metadata);
+  assert!(!valid);
+  assert!(edges.iter().all(Vec::is_empty));
+ }
+
+ fn assert_tessellated_edge_metadata_matches_triangles(
+  group: &crate::store::geometry::FacetGroup,
+ ) {
+  let (tri, _, _, provenance) =
+   group.tessellate_with_polygon_ranges_and_edge_provenance(0.0, 1.0);
+  assert!(!tri.indices.is_empty());
+  assert!(!provenance.is_empty());
+  for source in &provenance {
+   assert!(source.source_interval[0].is_finite() && (0.0..=1.0).contains(&source.source_interval[0]));
+   assert!(source.source_interval[1].is_finite() && (0.0..=1.0).contains(&source.source_interval[1]));
+   assert_ne!(source.source_interval[0], source.source_interval[1]);
+   assert!(tri.indices.chunks_exact(3).any(|face| (0..3).any(|i|
+    (face[i] == source.mesh_vertex_from && face[(i+1)%3] == source.mesh_vertex_to)
+    || (face[i] == source.mesh_vertex_to && face[(i+1)%3] == source.mesh_vertex_from))));
+  }
+  let (edges, valid) = collect_contour_edge_sources_from_topology(&tri.indices, &provenance);
+  assert!(valid);
+  assert!(edges.iter().any(|edge| !edge.is_empty()));
+ }
+
+ #[test]
+ fn tessellator_emits_topology_provenance_for_fast_and_cdt_paths() {
+  let triangle = crate::store::geometry::FacetGroup { polygons: vec![Polygon {
+   contours: vec![contour(&[(0.0,0.0),(3.0,0.0),(0.0,2.0)])]
+  }]};
+  assert_tessellated_edge_metadata_matches_triangles(&triangle);
+  let quad = crate::store::geometry::FacetGroup { polygons: vec![Polygon {
+   contours: vec![contour(&[(0.0,0.0),(3.0,0.0),(3.0,2.0),(0.0,2.0)])]
+  }]};
+  assert_tessellated_edge_metadata_matches_triangles(&quad);
+  let concave = crate::store::geometry::FacetGroup { polygons: vec![Polygon {
+   contours: vec![contour(&[(0.0,0.0),(4.0,0.0),(4.0,1.0),(1.0,1.0),(1.0,4.0),(0.0,4.0)])]
+  }]};
+  assert_tessellated_edge_metadata_matches_triangles(&concave);
+ }
+
+ #[test]
+ fn tessellator_keeps_hole_boundary_edge_sources() {
+  let group = crate::store::geometry::FacetGroup { polygons: vec![Polygon { contours: vec![
+   contour(&[(0.0,0.0),(10.0,0.0),(10.0,10.0),(0.0,10.0)]),
+   contour(&[(2.0,2.0),(2.0,4.0),(4.0,4.0),(4.0,2.0)]),
+  ]}]};
+  let (tri, _, _, provenance) = group.tessellate_with_polygon_ranges_and_edge_provenance(0.0, 1.0);
+  assert!(!tri.indices.is_empty());
+  assert!(provenance.iter().any(|edge| edge.source_contour_index == 0));
+  assert!(provenance.iter().any(|edge| edge.source_contour_index == 1));
+  let (edges, valid) = collect_contour_edge_sources_from_topology(&tri.indices, &provenance);
+  assert!(valid);
+  assert!(edges.iter().flatten().any(|edge| edge.source_contour_index == 1));
+ }
+ use glam::Vec3; use crate::store::geometry::{Contour,Polygon};
  fn contour(points:&[(f32,f32)])->Contour { Contour{vertices:points.iter().map(|&(x,y)|Vec3::new(x,y,0.0)).collect(),normals:Vec::new()} }
  #[test] fn exact_segment_mapping_accepts_split_subedges_and_rejects_nearby_edges(){let a=Vec3::ZERO;let b=Vec3::new(4.0,0.0,0.0);assert_eq!(exact_segment_parameter(a,b,Vec3::new(1.0,0.0,0.0)),Some(0.25));assert_eq!(exact_segment_parameter(a,b,Vec3::new(1.0,0.001,0.0)),None);assert_eq!(exact_segment_parameter(a,b,Vec3::new(5.0,0.0,0.0)),None);}
  #[test] fn invalid_contours_are_excluded_without_renumbering(){let group=crate::store::geometry::FacetGroup{polygons:vec![Polygon{contours:vec![contour(&[(0.0,0.0),(1.0,0.0)]),contour(&[(0.0,0.0),(2.0,0.0),(0.0,2.0)]),Contour{vertices:vec![Vec3::new(f32::NAN,0.0,0.0),Vec3::ZERO,Vec3::X],normals:Vec::new()}]}]};let (_,_,ranges)=group.tessellate_with_polygon_ranges(0.0,1.0);assert_eq!(ranges[0].valid_contour_indices,vec![1]);}
