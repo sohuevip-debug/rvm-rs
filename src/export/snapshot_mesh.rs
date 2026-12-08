@@ -861,7 +861,56 @@ mod provenance_regression_tests {
  use super::*;
  #[test]
      #[test]
-    fn topology_collector_rejects_orphaned_and_unreferenced_provenance() {
+        #[test]
+    fn cdt_splits_source_edge_at_existing_contour_vertex() {
+        // The inner contour touches the outer contour at (5, 0), which lies
+        // strictly inside outer contour edge 0. Spade must return both
+        // directed sub-edges for that original source constraint.
+        let group = crate::store::geometry::FacetGroup { polygons: vec![Polygon {
+            contours: vec![
+                contour(&[(0.0,0.0),(10.0,0.0),(10.0,10.0),(0.0,10.0)]),
+                contour(&[(5.0,0.0),(6.0,2.0),(4.0,2.0)]),
+            ],
+        }]};
+        let (tri, stats, _, provenance) =
+            group.tessellate_with_polygon_ranges_and_edge_provenance(0.0, 1.0);
+        assert_eq!(stats.polygons_triangulated, 1);
+        assert!(!tri.indices.is_empty());
+
+        let mut split: Vec<[f64; 2]> = provenance.iter()
+            .filter(|edge| edge.source_contour_index == 0 && edge.source_edge_index == 0)
+            .map(|edge| edge.source_interval)
+            .collect();
+        split.sort_by(|a,b| a[0].total_cmp(&b[0]));
+        assert_eq!(split.len(), 2);
+        assert!((split[0][0] - 0.0).abs() < 1e-12);
+        assert!((split[0][1] - 0.5).abs() < 1e-12);
+        assert!((split[1][0] - 0.5).abs() < 1e-12);
+        assert!((split[1][1] - 1.0).abs() < 1e-12);
+
+        let (_, valid) =
+            collect_contour_edge_sources_from_topology(&tri.indices, &provenance);
+        assert!(valid);
+    }
+
+    #[test]
+    fn intersecting_contour_constraints_leave_no_partial_mesh_or_provenance() {
+        // A non-degenerate bow-tie contour: the final edge intersects the
+        // first constraint, so Spade rejects the conflicting insertion.
+        let group = crate::store::geometry::FacetGroup { polygons: vec![Polygon {
+            contours: vec![contour(&[(0.0,0.0),(4.0,4.0),(0.0,3.0),(3.0,0.0)])],
+        }]};
+        let (tri, stats, ranges, provenance) =
+            group.tessellate_with_polygon_ranges_and_edge_provenance(0.0, 1.0);
+        assert_eq!(stats.polygons_constraint_conflict, 1);
+        assert!(ranges.is_empty());
+        assert!(tri.vertices.is_empty());
+        assert!(tri.normals.is_empty());
+        assert!(tri.indices.is_empty());
+        assert!(provenance.is_empty());
+    }
+
+fn topology_collector_rejects_orphaned_and_unreferenced_provenance() {
         let orphaned = vec![FacetGroupContourEdgeProvenance {
             polygon_index:0,source_contour_index:0,source_edge_index:0,
             mesh_vertex_from:0,mesh_vertex_to:1,source_interval:[0.0,1.0],
