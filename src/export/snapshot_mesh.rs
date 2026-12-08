@@ -88,13 +88,19 @@ fn collect_contour_edge_sources_from_topology(
     provenance: &[FacetGroupContourEdgeProvenance],
 ) -> (Vec<Vec<SnapshotMeshContourEdgeSource>>, bool) {
     let mut result = vec![Vec::new(); indices.len()];
-    let mut valid = true;
+    let mut valid = indices.len() % 3 == 0;
+    let referenced_vertices: std::collections::HashSet<u32> = indices.iter().copied().collect();
+    let mut provenance_matched = vec![false; provenance.len()];
+    if provenance.iter().any(|source|
+        !referenced_vertices.contains(&source.mesh_vertex_from)
+            || !referenced_vertices.contains(&source.mesh_vertex_to)
+    ) { valid = false; }
     for (triangle_index, face) in indices.chunks_exact(3).enumerate() {
         for local_edge in 0..3 {
             let slot = triangle_index * 3 + local_edge;
             let from = face[local_edge];
             let to = face[(local_edge + 1) % 3];
-            for source in provenance {
+            for (source_index, source) in provenance.iter().enumerate() {
                 let (direction, interval) = if source.mesh_vertex_from == from
                     && source.mesh_vertex_to == to {
                     (SnapshotMeshContourEdgeDirection::Same, source.source_interval)
@@ -111,6 +117,7 @@ fn collect_contour_edge_sources_from_topology(
                     valid = false;
                     continue;
                 }
+                provenance_matched[source_index] = true;
                 result[slot].push(SnapshotMeshContourEdgeSource {
                     source_polygon_index: source.polygon_index,
                     source_contour_index: source.source_contour_index,
@@ -128,6 +135,7 @@ fn collect_contour_edge_sources_from_topology(
                 && a.direction==b.direction && a.source_interval==b.source_interval);
         }
     }
+    if provenance_matched.iter().any(|matched| !matched) { valid = false; }
     (result, valid)
 }
 
@@ -852,7 +860,29 @@ fn tessellate_native(kind: &GeometryKind, tolerance: f32, scale: f32) -> Triangu
 mod provenance_regression_tests {
  use super::*;
  #[test]
- fn topology_collector_rejects_out_of_segment_parameters() {
+     #[test]
+    fn topology_collector_rejects_orphaned_and_unreferenced_provenance() {
+        let orphaned = vec![FacetGroupContourEdgeProvenance {
+            polygon_index:0,source_contour_index:0,source_edge_index:0,
+            mesh_vertex_from:0,mesh_vertex_to:1,source_interval:[0.0,1.0],
+        }];
+        let (edges,valid)=collect_contour_edge_sources_from_topology(&[0,2,3],&orphaned);
+        assert!(!valid); assert!(edges.iter().all(Vec::is_empty));
+        let unreferenced=vec![FacetGroupContourEdgeProvenance {
+            polygon_index:0,source_contour_index:0,source_edge_index:0,
+            mesh_vertex_from:7,mesh_vertex_to:8,source_interval:[0.0,1.0],
+        }];
+        let (_,valid)=collect_contour_edge_sources_from_topology(&[0,1,2],&unreferenced);
+        assert!(!valid);
+    }
+
+    #[test]
+    fn topology_collector_rejects_non_triangle_index_tail() {
+        let (edges,valid)=collect_contour_edge_sources_from_topology(&[0,1,2,3],&[]);
+        assert!(!valid); assert_eq!(edges.len(),4);
+    }
+
+fn topology_collector_rejects_out_of_segment_parameters() {
   let metadata = vec![FacetGroupContourEdgeProvenance {
    polygon_index: 0, source_contour_index: 0, source_edge_index: 0,
    mesh_vertex_from: 1, mesh_vertex_to: 2, source_interval: [-0.01, 0.5],

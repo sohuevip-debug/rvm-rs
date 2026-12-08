@@ -1259,7 +1259,21 @@ impl FacetGroup {
             let first_triangle = (tri.indices.len() / 3) as u32;
             let first_vertex = (tri.vertices.len() / 3) as u32;
             let valid_indices = valid_contour_indices(polygon);
-            match tessellate_polygon(polygon, polygon_index as u32, &mut tri, &mut edge_provenance) {
+            // A polygon is atomic: failed tessellation must not leak partial output.
+            let vertices_before = tri.vertices.len();
+            let normals_before = tri.normals.len();
+            let indices_before = tri.indices.len();
+            let provenance_before = edge_provenance.len();
+            let outcome = tessellate_polygon(
+                polygon, polygon_index as u32, &mut tri, &mut edge_provenance,
+            );
+            if !matches!(outcome, PolygonTessellationOutcome::Triangulated(_)) {
+                rollback_polygon_output(
+                    &mut tri, &mut edge_provenance,
+                    vertices_before, normals_before, indices_before, provenance_before,
+                );
+            }
+            match outcome {
                 PolygonTessellationOutcome::Triangulated(count) => {
                     stats.polygons_triangulated += 1;
                     stats.triangles_emitted += count;
@@ -1290,6 +1304,21 @@ impl FacetGroup {
     }
 }
 
+/// Restore aggregate output to the state before a failed polygon.
+fn rollback_polygon_output(
+    tri: &mut Triangulation,
+    edge_provenance: &mut Vec<FacetGroupContourEdgeProvenance>,
+    vertices_before: usize,
+    normals_before: usize,
+    indices_before: usize,
+    provenance_before: usize,
+) {
+    tri.vertices.truncate(vertices_before);
+    tri.normals.truncate(normals_before);
+    tri.indices.truncate(indices_before);
+    edge_provenance.truncate(provenance_before);
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PolygonTessellationOutcome {
     Triangulated(usize),
@@ -1298,6 +1327,35 @@ enum PolygonTessellationOutcome {
     VertexInsertFailed,
     ConstraintConflict,
     NoFaces,
+}
+
+#[cfg(test)]
+mod polygon_rollback_tests {
+    use super::*;
+    #[test]
+    fn failed_polygon_rolls_back_only_its_own_output() {
+        let mut tri = Triangulation::new();
+        tri.add_vertex(Vec3::ZERO, Vec3::Z);
+        tri.add_triangle(0, 0, 0);
+        let mut provenance = vec![FacetGroupContourEdgeProvenance {
+            polygon_index: 0, source_contour_index: 0, source_edge_index: 0,
+            mesh_vertex_from: 0, mesh_vertex_to: 0, source_interval: [0.0, 1.0],
+        }];
+        let (v,n,i,p) = (tri.vertices.len(),tri.normals.len(),tri.indices.len(),provenance.len());
+        tri.add_vertex(Vec3::X, Vec3::Z);
+        tri.add_vertex(Vec3::Y, Vec3::Z);
+        tri.add_triangle(1,2,0);
+        provenance.push(FacetGroupContourEdgeProvenance {
+            polygon_index: 1, source_contour_index: 0, source_edge_index: 0,
+            mesh_vertex_from: 1, mesh_vertex_to: 2, source_interval: [0.0,1.0],
+        });
+        rollback_polygon_output(&mut tri,&mut provenance,v,n,i,p);
+        assert_eq!(tri.vertices.len(),v);
+        assert_eq!(tri.normals.len(),n);
+        assert_eq!(tri.indices,vec![0,0,0]);
+        assert_eq!(provenance.len(),p);
+        assert_eq!(provenance[0].polygon_index,0);
+    }
 }
 
 fn valid_contour_indices(polygon: &Polygon) -> Vec<usize> {
