@@ -220,6 +220,13 @@ impl SnapshotMesh {
         let mut zero_length_edges = 0;
         let mut edge_incidence: std::collections::HashMap<(u32, u32), (usize, usize)> =
             std::collections::HashMap::new();
+        // Topology metrics use only complete triangles with distinct, in-range indices.
+        // Coincident positions remain distinct vertices: no implicit geometric welding.
+        let mut topology_parent: Vec<usize> = (0..vertex_count).collect();
+        let mut topology_used = vec![false; vertex_count];
+        let mut topology_edges: std::collections::HashSet<(u32, u32)> =
+            std::collections::HashSet::new();
+        let mut topology_faces = 0usize;
         let mut position_counts: std::collections::HashMap<(u32, u32, u32), usize> =
             std::collections::HashMap::new();
         for point in self.positions.chunks_exact(3) {
@@ -233,6 +240,19 @@ impl SnapshotMesh {
         let mut seen_faces: std::collections::HashSet<(u32, u32, u32)> =
             std::collections::HashSet::new();
         for face in self.indices.chunks_exact(3) {
+            if face.iter().all(|&index| (index as usize) < vertex_count)
+                && face[0] != face[1] && face[1] != face[2] && face[2] != face[0]
+            {
+                topology_faces += 1;
+                for &index in face {
+                    topology_used[index as usize] = true;
+                }
+                for (from, to) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
+                    let key = if from < to { (from, to) } else { (to, from) };
+                    topology_edges.insert(key);
+                    topology_union(&mut topology_parent, from as usize, to as usize);
+                }
+            }
             let (Some(a), Some(b), Some(c)) = (
                 mesh_position(&self.positions, face[0]),
                 mesh_position(&self.positions, face[1]),
@@ -282,6 +302,18 @@ impl SnapshotMesh {
                 inconsistent_winding_edges += 1;
             }
         }
+        let mut component_roots = std::collections::HashSet::new();
+        let topology_vertex_count = topology_used.iter().filter(|&&used| used).count();
+        for (index, &used) in topology_used.iter().enumerate() {
+            if used {
+                component_roots.insert(topology_root(&mut topology_parent, index));
+            }
+        }
+        let connected_components = component_roots.len();
+        let topology_edge_count = topology_edges.len();
+        let euler_characteristic = (topology_vertex_count as i128
+            - topology_edge_count as i128 + topology_faces as i128)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
         let non_finite_positions = self.positions.iter().filter(|v| !v.is_finite()).count();
         let non_finite_normals = self.normals.iter().filter(|v| !v.is_finite()).count();
         let non_unit_normals = self.normals.chunks_exact(3).filter(|normal| {
@@ -294,6 +326,11 @@ impl SnapshotMesh {
             duplicate_triangles,
             duplicate_position_vertices,
             zero_length_edges,
+            topology_vertex_count,
+            topology_edge_count,
+            topology_face_count: topology_faces,
+            connected_components,
+            euler_characteristic,
             boundary_edges,
             non_manifold_edges,
             inconsistent_winding_edges,
@@ -327,6 +364,23 @@ impl SnapshotMesh {
     }
 }
 
+fn topology_root(parent: &mut [usize], mut index: usize) -> usize {
+    while parent[index] != index {
+        let grandparent = parent[parent[index]];
+        parent[index] = grandparent;
+        index = grandparent;
+    }
+    index
+}
+
+fn topology_union(parent: &mut [usize], a: usize, b: usize) {
+    let root_a = topology_root(parent, a);
+    let root_b = topology_root(parent, b);
+    if root_a != root_b {
+        parent[root_b] = root_a;
+    }
+}
+
 fn mesh_position(positions: &[f32], index: u32) -> Option<glam::Vec3> {
     let offset = (index as usize).checked_mul(3)?;
     let values = positions.get(offset..offset.checked_add(3)?)?;
@@ -344,6 +398,14 @@ pub struct SnapshotMeshQualitySummary {
     pub duplicate_position_vertices: usize,
     /// Indexed edges whose endpoints occupy the same position within the zero-area threshold.
     pub zero_length_edges: usize,
+    /// Counts for the valid indexed triangle complex; malformed faces are excluded.
+    pub topology_vertex_count: usize,
+    pub topology_edge_count: usize,
+    pub topology_face_count: usize,
+    /// Indexed connected components; coincident positions are not welded.
+    pub connected_components: usize,
+    /// V - E + F for the valid indexed triangle complex; not a solid/B-Rep invariant.
+    pub euler_characteristic: i64,
     /// Edges referenced by exactly one triangle (open surface boundary).
     pub boundary_edges: usize,
     /// Edges referenced by more than two triangles.
@@ -450,6 +512,11 @@ impl SnapshotMeshReport {
             total.duplicate_triangles += current.duplicate_triangles;
             total.duplicate_position_vertices += current.duplicate_position_vertices;
             total.zero_length_edges += current.zero_length_edges;
+            total.topology_vertex_count += current.topology_vertex_count;
+            total.topology_edge_count += current.topology_edge_count;
+            total.topology_face_count += current.topology_face_count;
+            total.connected_components += current.connected_components;
+            total.euler_characteristic = total.euler_characteristic.saturating_add(current.euler_characteristic);
             total.boundary_edges += current.boundary_edges;
             total.non_manifold_edges += current.non_manifold_edges;
             total.inconsistent_winding_edges += current.inconsistent_winding_edges;
