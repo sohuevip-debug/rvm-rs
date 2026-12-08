@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use mycad_ir::{
+use cad_ir::{
     Diagnostic, DiagnosticSeverity, MeshQuality, Transform, UnitSystem,
     attributes::NativeValue,
     rvm::{
@@ -88,7 +88,7 @@ pub fn import_store(
             source_id: None,
         });
     }
-    report.summary = mycad_ir::import::ImportSummary::from_document(&report.document);
+    report.summary = cad_ir::import::ImportSummary::from_document(&report.document);
     Ok(report)
 }
 
