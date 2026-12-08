@@ -50,6 +50,10 @@ For callers that already parsed the file into a Store, use
 - Chunk headers, unknown chunk bytes, recognized-chunk trailing bytes, file and
   model metadata, ATT header/group attributes, bounds, native versions and
   parser recovery diagnostics are retained.
+- For a geometry that produces no mesh, the adapter retains decoded
+  `GeometryKind` metadata and a diagnostic status. The current snapshot API
+  does not expose that geometry's original source byte slice; this is not raw
+  per-geometry payload preservation.
 - Snapshot and arena indices are adapter-local keys only. They are not emitted
   as stable source object, prototype, or mesh IDs.
 - The parser currently does not expose a reusable prototype graph, alternate
