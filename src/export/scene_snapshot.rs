@@ -76,7 +76,7 @@ impl SnapshotGeometry {
     }
 
     pub fn representation_kind(&self) -> SnapshotGeometryRepresentationKind {
-        match self.native_kind {
+        match &self.native_kind {
             GeometryKind::FacetGroup(_) => SnapshotGeometryRepresentationKind::FacetGroup,
             GeometryKind::Line(_) => SnapshotGeometryRepresentationKind::Line,
             _ => SnapshotGeometryRepresentationKind::AnalyticPrimitive,
