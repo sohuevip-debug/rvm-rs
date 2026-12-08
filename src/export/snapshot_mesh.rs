@@ -217,8 +217,19 @@ impl SnapshotMesh {
         }).count();
         let mut degenerate_triangles = 0;
         let mut duplicate_triangles = 0;
+        let mut zero_length_edges = 0;
         let mut edge_incidence: std::collections::HashMap<(u32, u32), (usize, usize)> =
             std::collections::HashMap::new();
+        let mut position_counts: std::collections::HashMap<(u32, u32, u32), usize> =
+            std::collections::HashMap::new();
+        for point in self.positions.chunks_exact(3) {
+            if point.iter().all(|value| value.is_finite()) {
+                let key = contour_position_key(point[0], point[1], point[2]);
+                *position_counts.entry(key).or_insert(0) += 1;
+            }
+        }
+        let duplicate_position_vertices = position_counts.values()
+            .map(|count| count.saturating_sub(1)).sum::<usize>();
         let mut seen_faces: std::collections::HashSet<(u32, u32, u32)> =
             std::collections::HashSet::new();
         for face in self.indices.chunks_exact(3) {
@@ -240,8 +251,20 @@ impl SnapshotMesh {
             // Directed edge incidence detects open boundaries, non-manifold edges,
             // and adjacent faces that traverse a shared edge in the same direction.
             for (from, to) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
-                if from == to || from as usize >= vertex_count || to as usize >= vertex_count {
+                if from as usize >= vertex_count || to as usize >= vertex_count {
                     continue;
+                }
+                if from == to {
+                    zero_length_edges += 1;
+                    continue;
+                }
+                if let (Some(a), Some(b)) = (
+                    mesh_position(&self.positions, from),
+                    mesh_position(&self.positions, to),
+                ) {
+                    if (b - a).length_squared() <= 1.0e-20 {
+                        zero_length_edges += 1;
+                    }
                 }
                 let (key, forward) = if from < to { ((from, to), true) } else { ((to, from), false) };
                 let counts = edge_incidence.entry(key).or_insert((0, 0));
@@ -269,6 +292,8 @@ impl SnapshotMesh {
         SnapshotMeshQualitySummary {
             degenerate_triangles,
             duplicate_triangles,
+            duplicate_position_vertices,
+            zero_length_edges,
             boundary_edges,
             non_manifold_edges,
             inconsistent_winding_edges,
@@ -314,6 +339,11 @@ pub struct SnapshotMeshQualitySummary {
     pub degenerate_triangles: usize,
     /// Duplicate faces counted independent of triangle winding.
     pub duplicate_triangles: usize,
+    /// Extra vertices sharing an exact finite position with another mesh vertex.
+    /// Informational: split normals and material seams may intentionally duplicate positions.
+    pub duplicate_position_vertices: usize,
+    /// Indexed edges whose endpoints occupy the same position within the zero-area threshold.
+    pub zero_length_edges: usize,
     /// Edges referenced by exactly one triangle (open surface boundary).
     pub boundary_edges: usize,
     /// Edges referenced by more than two triangles.
@@ -418,6 +448,8 @@ impl SnapshotMeshReport {
             let current = mesh.quality_summary();
             total.degenerate_triangles += current.degenerate_triangles;
             total.duplicate_triangles += current.duplicate_triangles;
+            total.duplicate_position_vertices += current.duplicate_position_vertices;
+            total.zero_length_edges += current.zero_length_edges;
             total.boundary_edges += current.boundary_edges;
             total.non_manifold_edges += current.non_manifold_edges;
             total.inconsistent_winding_edges += current.inconsistent_winding_edges;
