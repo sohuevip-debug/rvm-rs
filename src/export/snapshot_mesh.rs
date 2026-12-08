@@ -283,6 +283,9 @@ impl SnapshotMesh {
             malformed_provenance_lengths: usize::from(self.vertex_sources.len() != vertex_count)
                 + usize::from(self.triangle_sources.len() != self.triangle_count())
                 + usize::from(self.vertex_source_details.len() != vertex_count),
+            vertices_with_contour_vertex_sources: self.vertex_source_details.iter().filter(|v| !v.is_empty()).count(),
+            vertices_with_multiple_contour_sources: self.vertex_source_details.iter().filter(|v| v.len() > 1).count(),
+            contour_vertex_source_links: self.vertex_source_details.iter().map(Vec::len).sum(),
         }
     }
 
@@ -345,6 +348,12 @@ pub struct SnapshotMeshProvenanceSummary {
     pub vertices_without_source_polygon: usize,
     pub triangles_with_source_polygon: usize,
     pub triangles_without_source_polygon: usize,
+    /// Vertices with at least one exact original contour-vertex match.
+    pub vertices_with_contour_vertex_sources: usize,
+    /// Vertices matched to more than one original contour vertex.
+    pub vertices_with_multiple_contour_sources: usize,
+    /// Total number of vertex-to-contour-vertex provenance links.
+    pub contour_vertex_source_links: usize,
 }
 impl SnapshotMeshProvenanceSummary {
     pub fn vertices_total(&self) -> usize {

@@ -11,7 +11,7 @@ pub use cache::{CacheStats, GeometryCache};
 pub use gltf::{GltfExportOptions, GltfExporter};
 pub use json::JsonExporter;
 pub use obj::{ObjExportOptions, ObjExporter};
-pub use scene_snapshot::{SceneSnapshot, SceneSnapshotExporter, SnapshotGeometryRepresentationKind, SnapshotGeometrySourceRef};
+pub use scene_snapshot::{SceneSnapshot, SceneSnapshotExporter, SnapshotGeometryId, SnapshotGeometryRepresentationKind, SnapshotGeometryRole, SnapshotGeometrySourceRef, SnapshotNodeKind};
 pub use summary::SceneSnapshotSummary;
 pub use snapshot_mesh::{SnapshotMesh, SnapshotMeshDiagnostic, SnapshotMeshProvenanceSummary, SnapshotMeshQualitySummary, SnapshotMeshReport, SnapshotMeshTriangleSource, SnapshotMeshVertexSource, SnapshotMeshContourVertexSource};
 pub use tessellator::{FacetGroupPolygonRange, FacetGroupTessellationStats, Tessellate, Triangulation};
