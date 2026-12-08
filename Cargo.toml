@@ -3,12 +3,7 @@ name = "rvm-rs"
 version = "0.1.0"
 edition = "2021"
 
-[features]
-default = []
-cad-ir-adapter = ["dep:cad-ir"]
-
 [dependencies]
-cad-ir = { git = "https://github.com/sohuevip-debug/cad-IR", rev = "c87db938729053aa2c2d5e8736c324a5889d1707", optional = true }
 glam = "0.30"
 nom = "8.0"
 memmap2 = "0.9"

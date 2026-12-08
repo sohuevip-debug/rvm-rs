@@ -1,6 +1,3 @@
-#[cfg(feature = "cad-ir-adapter")]
-pub mod ir_adapter;
-
 pub mod export;
 pub mod math;
 pub mod parser;
