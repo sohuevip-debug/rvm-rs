@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use mycad_ir::{
-    Material, MeshQuality, Transform, UnitSystem,
+    Diagnostic, DiagnosticSeverity, MeshQuality, Transform, UnitSystem,
     attributes::NativeValue,
     rvm::{
         RvmAdapter, RvmGeometryRole, RvmImportError, RvmImportReport,
@@ -17,8 +17,8 @@ use mycad_ir::{
 };
 use crate::{
     export::{
-        SceneSnapshotExporter, SnapshotGeometry, SnapshotGeometryId,
-        SnapshotGeometryRole, SnapshotMesh, SnapshotNode, SnapshotNodeId,
+        SceneSnapshotExporter, SnapshotGeometry, SnapshotGeometryRole,
+        SnapshotMesh, SnapshotNode, SnapshotNodeId,
     },
     parse_rvm_auto,
     store::{GeometryKind, Store},
@@ -67,7 +67,29 @@ pub fn import_store(
         file_name.into(),
         source_path,
     );
-    RvmAdapter::import(normalized)
+    let mut report = RvmAdapter::import(normalized)?;
+    for diagnostic in &snapshot.diagnostics {
+        let message = format!("RVM snapshot recovery: {diagnostic:?}");
+        report.warnings.push(message.clone());
+        report.document.diagnostics.push(Diagnostic {
+            severity: DiagnosticSeverity::Warning,
+            code: "RVM_SNAPSHOT_RECOVERY".into(),
+            message,
+            source_id: None,
+        });
+    }
+    for diagnostic in &meshes.diagnostics {
+        let message = format!("RVM tessellation recovery: {diagnostic:?}");
+        report.warnings.push(message.clone());
+        report.document.diagnostics.push(Diagnostic {
+            severity: DiagnosticSeverity::Warning,
+            code: "RVM_TESSELLATION_RECOVERY".into(),
+            message,
+            source_id: None,
+        });
+    }
+    report.summary = mycad_ir::import::ImportSummary::from_document(&report.document);
+    Ok(report)
 }
 
 fn snapshot_to_normalized(
@@ -595,5 +617,38 @@ fn raw_float_array(name: &str, value: &[f64; 3], record_type: &str) -> RvmRawAtt
         byte_offset: None,
         byte_length: None,
         field_path: Some(name.into()),
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn affine3x4_conversion_preserves_column_major_axes_and_translation() {
+        let transform = affine3x4_to_ir([
+            2.0, 0.0, 0.0,
+            0.0, 3.0, 0.0,
+            0.0, 0.0, 4.0,
+            5.0, 6.0, 7.0,
+        ]);
+        assert_eq!(transform.matrix, [
+            2.0, 0.0, 0.0, 0.0,
+            0.0, 3.0, 0.0, 0.0,
+            0.0, 0.0, 4.0, 0.0,
+            5.0, 6.0, 7.0, 1.0,
+        ]);
+        assert!(transform.is_affine());
+    }
+
+    #[test]
+    fn rgb_conversion_does_not_infer_source_alpha() {
+        assert_eq!(rgb_to_rgba(0x123456), [
+            0x12 as f32 / 255.0,
+            0x34 as f32 / 255.0,
+            0x56 as f32 / 255.0,
+            1.0,
+        ]);
     }
 }
