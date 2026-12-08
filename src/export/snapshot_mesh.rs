@@ -216,6 +216,11 @@ impl SnapshotMesh {
             !valid
         }).count();
         let mut degenerate_triangles = 0;
+        let mut duplicate_triangles = 0;
+        let mut edge_incidence: std::collections::HashMap<(u32, u32), (usize, usize)> =
+            std::collections::HashMap::new();
+        let mut seen_faces: std::collections::HashSet<(u32, u32, u32)> =
+            std::collections::HashSet::new();
         for face in self.indices.chunks_exact(3) {
             let (Some(a), Some(b), Some(c)) = (
                 mesh_position(&self.positions, face[0]),
@@ -224,6 +229,35 @@ impl SnapshotMesh {
             ) else { continue; };
             let area2 = (b - a).cross(c - a).length_squared();
             if area2.is_finite() && area2 <= 1.0e-20 { degenerate_triangles += 1; }
+
+            // Canonical face keys detect duplicate triangles regardless of winding.
+            let mut canonical = [face[0], face[1], face[2]];
+            canonical.sort_unstable();
+            if !seen_faces.insert((canonical[0], canonical[1], canonical[2])) {
+                duplicate_triangles += 1;
+            }
+
+            // Directed edge incidence detects open boundaries, non-manifold edges,
+            // and adjacent faces that traverse a shared edge in the same direction.
+            for (from, to) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
+                if from == to || from as usize >= vertex_count || to as usize >= vertex_count {
+                    continue;
+                }
+                let (key, forward) = if from < to { ((from, to), true) } else { ((to, from), false) };
+                let counts = edge_incidence.entry(key).or_insert((0, 0));
+                if forward { counts.0 += 1; } else { counts.1 += 1; }
+            }
+        }
+        let mut boundary_edges = 0;
+        let mut non_manifold_edges = 0;
+        let mut inconsistent_winding_edges = 0;
+        for (_, (forward, reverse)) in edge_incidence {
+            let incidence = forward + reverse;
+            if incidence == 1 { boundary_edges += 1; }
+            if incidence > 2 { non_manifold_edges += 1; }
+            if incidence == 2 && (forward == 2 || reverse == 2) {
+                inconsistent_winding_edges += 1;
+            }
         }
         let non_finite_positions = self.positions.iter().filter(|v| !v.is_finite()).count();
         let non_finite_normals = self.normals.iter().filter(|v| !v.is_finite()).count();
@@ -234,6 +268,10 @@ impl SnapshotMesh {
         }).count();
         SnapshotMeshQualitySummary {
             degenerate_triangles,
+            duplicate_triangles,
+            boundary_edges,
+            non_manifold_edges,
+            inconsistent_winding_edges,
             unreferenced_vertices: referenced.iter().filter(|used| !**used).count(),
             non_unit_normals,
             malformed_attribute_lengths: usize::from(self.positions.len() % 3 != 0)
@@ -271,6 +309,14 @@ fn mesh_position(positions: &[f32], index: u32) -> Option<glam::Vec3> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SnapshotMeshQualitySummary {
     pub degenerate_triangles: usize,
+    /// Duplicate faces counted independent of triangle winding.
+    pub duplicate_triangles: usize,
+    /// Edges referenced by exactly one triangle (open surface boundary).
+    pub boundary_edges: usize,
+    /// Edges referenced by more than two triangles.
+    pub non_manifold_edges: usize,
+    /// Two incident faces traverse their shared edge in the same direction.
+    pub inconsistent_winding_edges: usize,
     pub unreferenced_vertices: usize,
     pub non_unit_normals: usize,
     pub malformed_attribute_lengths: usize,
@@ -284,8 +330,9 @@ pub struct SnapshotMeshQualitySummary {
 }
 impl SnapshotMeshQualitySummary {
     pub fn is_clean(&self) -> bool {
-        self.degenerate_triangles == 0 && self.unreferenced_vertices == 0
-            && self.non_unit_normals == 0 && self.malformed_attribute_lengths == 0
+        self.degenerate_triangles == 0 && self.duplicate_triangles == 0
+            && self.non_manifold_edges == 0 && self.inconsistent_winding_edges == 0
+            && self.unreferenced_vertices == 0 && self.non_unit_normals == 0 && self.malformed_attribute_lengths == 0
             && self.out_of_range_indices == 0 && self.non_finite_positions == 0
             && self.non_finite_normals == 0 && self.malformed_provenance_lengths == 0
     }
@@ -361,6 +408,10 @@ impl SnapshotMeshReport {
         self.meshes.iter().fold(SnapshotMeshQualitySummary::default(), |mut total, mesh| {
             let current = mesh.quality_summary();
             total.degenerate_triangles += current.degenerate_triangles;
+            total.duplicate_triangles += current.duplicate_triangles;
+            total.boundary_edges += current.boundary_edges;
+            total.non_manifold_edges += current.non_manifold_edges;
+            total.inconsistent_winding_edges += current.inconsistent_winding_edges;
             total.unreferenced_vertices += current.unreferenced_vertices;
             total.non_unit_normals += current.non_unit_normals;
             total.malformed_attribute_lengths += current.malformed_attribute_lengths;
