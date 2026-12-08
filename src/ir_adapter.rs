@@ -404,6 +404,35 @@ fn mesh_record(
         byte_length: None,
         field_path: Some("vertex_sources".into()),
     });
+    let contour_vertex_links = mesh.vertex_source_details.iter().enumerate()
+        .flat_map(|(vertex, sources)| sources.iter().map(move |source| {
+            format!("{vertex}:{}:{}:{}", source.source_polygon_index, source.source_contour_index, source.source_vertex_index)
+        }))
+        .collect::<Vec<_>>();
+    raw_attributes.push(RvmRawAttribute {
+        name: "tessellation.contour_vertex_links".into(),
+        value: NativeValue::StringArray(contour_vertex_links),
+        record_type: Some("FACETGROUP_TESSELLATION".into()),
+        byte_offset: None,
+        byte_length: None,
+        field_path: Some("vertex_source_details".into()),
+    });
+    let contour_edge_links = mesh.triangle_edge_sources.iter().enumerate()
+        .flat_map(|(edge_slot, sources)| sources.iter().map(move |source| {
+            format!("{edge_slot}:{}:{}:{}:{:?}:{:.9}:{:.9}",
+                source.source_polygon_index, source.source_contour_index,
+                source.source_edge_index, source.direction,
+                source.source_interval[0], source.source_interval[1])
+        }))
+        .collect::<Vec<_>>();
+    raw_attributes.push(RvmRawAttribute {
+        name: "tessellation.contour_edge_links".into(),
+        value: NativeValue::StringArray(contour_edge_links),
+        record_type: Some("FACETGROUP_TESSELLATION".into()),
+        byte_offset: None,
+        byte_length: None,
+        field_path: Some("triangle_edge_sources".into()),
+    });
     let quality_error = mesh.tessellation_error;
     RvmMeshRecord {
         mesh_id: format!("geometry-{}", geometry.id.0),
@@ -454,6 +483,25 @@ fn geometry_raw_attributes(geometry: &SnapshotGeometry) -> Vec<RvmRawAttribute> 
     if let Some(version) = geometry.native_version {
         attrs.push(raw_unsigned("native_version", version as u64, "GEOMETRY", None, None));
     }
+    if let Some(opacity) = geometry.raw_opacity {
+        attrs.push(raw_unsigned("raw_opacity", opacity as u64, "GEOMETRY", None, None));
+    }
+    attrs.push(RvmRawAttribute {
+        name: "local_transform_column_major_3x4".into(),
+        value: NativeValue::FloatArray(geometry.local_transform.iter().map(|value| *value as f64).collect()),
+        record_type: Some("GEOMETRY_TRANSFORM".into()),
+        byte_offset: None,
+        byte_length: None,
+        field_path: Some("transform".into()),
+    });
+    attrs.push(RvmRawAttribute {
+        name: "sample_start_angle".into(),
+        value: NativeValue::Float(geometry.sample_start_angle as f64),
+        record_type: Some("GEOMETRY".into()),
+        byte_offset: None,
+        byte_length: None,
+        field_path: Some("sample_start_angle".into()),
+    });
     attrs
 }
 
